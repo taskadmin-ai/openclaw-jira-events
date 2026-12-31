@@ -1,0 +1,305 @@
+// Turns Jira's answers into work. Three events, one filter.
+//
+// Jira's search never says that something in a query does not exist. A misspelled project, a
+// status that was deleted, or a token that lost its access all give the same answer as "there
+// are no such tickets". So an empty place in a list is only believed after Jira has confirmed,
+// in the same poll, that the rule's filter still means something.
+
+import { createHash } from "node:crypto";
+import { SourceError, count, label, link, plain, tag } from "openclaw-events-core";
+import { TICKET, filterJql, watchIdOf } from "./rules.js";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const PAGE = 100;
+/** Pages read in one poll: for the tickets that match now, and for new ones, where an import can bring thousands at once. */
+const MAX_PAGES = 10;
+const MAX_NEW_PAGES = 100;
+/** A form can be filled in, and a new ticket can be labelled by an automation, a moment after it was created. */
+const SETTLE_MS = 10 * MINUTE;
+/** The search index can lag. A ticket has to be missing for this long before it counts as gone. */
+const GONE_MS = 90_000;
+const FORM_FIELD = "com.atlassian.servicedesk:vp-origin";
+
+/**
+ * @typedef {import("./rules.js").Rule} Rule
+ * @typedef {import("./rules.js").JiraFields} JiraFields
+ * @typedef {import("openclaw-events-core").WatchProblem} WatchProblem
+ * @typedef {{ id: string, key: string, created: number, updated: string, title?: string }} Ticket
+ * @typedef {{ entry: string, revision: string, at: number, old?: boolean, goneAt?: number }} Known
+ *   a ticket that matches. `entry` names the change that brought it into the status. `old` marks
+ *   one that matched already when the rule went live
+ */
+
+/** Jira writes 2030-01-15T12:00:00.000+0000, some calls give milliseconds. @param {unknown} value */
+function time(value) {
+  const ms = typeof value === "number" ? value : Date.parse(String(value).replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
+  if (!Number.isFinite(ms)) throw new SourceError("Jira returned no usable time", { status: 200, reason: "an answer that cannot be read" });
+  return ms;
+}
+
+/** @param {string} what */
+const unreadable = (what) => new SourceError(`Jira returned ${what}`, { status: 200, reason: "an answer that cannot be read" });
+
+/**
+ * @param {{ jira: import("./jira.js").Jira, siteUrl: string, now?: () => number }} options
+ * @returns {import("openclaw-events-core").Source<JiraFields>}
+ */
+export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
+  /** When each ticket last changed and which change brought it into the status, by watch. @type {Map<string, Map<string, { updated: string, entry: string, at: number }>>} */
+  const entries = new Map();
+  /** What was found wrong with a rule's statuses and forms, looked up hourly. @type {Map<string, { at: number, blocking: WatchProblem[], other: WatchProblem[] }>} */
+  const checked = new Map();
+  /** @type {{ at: number, id: string | undefined } | undefined} */ let formField;
+
+  /** The field that holds a ticket's form. Its number differs from site to site. @param {number} now */
+  async function formFieldId(now) {
+    if (!formField || now - formField.at >= HOUR) {
+      const fields = await jira.get("/rest/api/3/field");
+      if (!Array.isArray(fields)) throw unreadable("no list of fields");
+      const id = fields.find((f) => f?.schema?.custom === FORM_FIELD)?.id;
+      formField = { at: now, id: typeof id === "string" && /^customfield_[0-9]{1,10}$/.test(id) ? id : undefined };
+    }
+    return formField.id;
+  }
+
+  /**
+   * The tickets that match a query. `complete` is false when there are more than were read.
+   * @param {Rule} rule @param {string} jql @param {{ now: number, sure?: string, pages?: number }} options `sure` is a
+   *   ticket ID that Jira has to look up in the database instead of its search index
+   */
+  async function search(rule, jql, { now, sure, pages = MAX_PAGES }) {
+    const form = rule.requestTypes.length ? await formFieldId(now) : undefined;
+    const fields = ["created", "updated", ...(rule.showSummary ? ["summary"] : []), ...(form ? [form] : [])].join(",");
+    /** @type {Ticket[]} */ const tickets = [];
+    /** @type {string | undefined} */ let next;
+    let last = 0;
+    for (let page = 0; page < pages; page += 1) {
+      const query = new URLSearchParams({ jql, fields, maxResults: String(PAGE), ...(sure ? { reconcileIssues: sure } : {}), ...(next ? { nextPageToken: next } : {}) });
+      const body = await jira.get(`/rest/api/3/search/jql?${query}`);
+      if (!Array.isArray(body?.issues)) throw unreadable("no list of tickets");
+      for (const issue of body.issues) {
+        const project = TICKET.exec(String(issue?.key))?.[1];
+        if (!project || !/^[0-9]{1,19}$/.test(String(issue.id))) throw unreadable("a ticket without a usable key");
+        const created = time(issue.fields?.created);
+        last = Math.max(last, created);
+        // The query names the projects too. This holds whatever a rule's own JQL says.
+        if (!rule.projects.includes(project)) continue;
+        if (rule.requestTypes.length && !(form && rule.requestTypes.includes(String(issue.fields?.[form]?.requestType?.id)))) continue;
+        tickets.push({ id: String(issue.id), key: issue.key, created, updated: String(issue.fields?.updated), ...(rule.showSummary ? { title: String(issue.fields?.summary ?? "") } : {}) });
+      }
+      next = typeof body.nextPageToken === "string" ? body.nextPageToken : undefined;
+      if (!next || body.isLast === true) return { tickets, complete: true, last };
+    }
+    return { tickets, complete: false, last };
+  }
+
+  /** What Jira itself has to say about the filter. It names whatever does not exist. @param {Rule} rule @returns {Promise<WatchProblem[]>} */
+  async function filterProblems(rule) {
+    const body = await jira.ask("/rest/api/3/jql/parse?validation=strict", { queries: [filterJql(rule)] });
+    const answer = body?.queries?.[0];
+    if (!answer) throw unreadable("no answer about a filter");
+    const errors = Array.isArray(answer.errors) ? answer.errors.map(String) : [];
+    if (errors.length === 0) return [];
+    const text = errors.slice(0, 3).join(" ");
+    return [{ id: `filter:${createHash("sha256").update(text).digest("hex").slice(0, 8)}`, reason: `Jira does not accept this rule's filter, so it finds nothing. ${text}` }];
+  }
+
+  /**
+   * Two mistakes that Jira's own check does not see: a status that exists but not in these
+   * projects, and a form that is not there.
+   * @param {Rule} rule @param {number} now
+   */
+  async function placeProblems(rule, now) {
+    const id = watchIdOf(rule);
+    const known = checked.get(id);
+    if (known && now - known.at < HOUR) return known;
+    /** @type {WatchProblem[]} */ const blocking = [];
+    /** @type {WatchProblem[]} */ const other = [];
+    const where = rule.projects.map((p) => `\`${p}\``).join(", ");
+    if (rule.statuses.length) {
+      const used = new Set();
+      for (const project of rule.projects) {
+        const types = await jira.get(`/rest/api/3/project/${project}/statuses`);
+        if (!Array.isArray(types)) throw unreadable("no list of statuses");
+        for (const status of types.flatMap((t) => t?.statuses ?? [])) used.add(String(status?.id)).add(String(status?.name).toLowerCase());
+      }
+      for (const status of rule.statuses) {
+        if (!used.has(status.toLowerCase())) blocking.push({ id: `status:${status}`, reason: `No ticket in ${where} can have the status "${status}".` });
+      }
+    }
+    if (rule.requestTypes.length && !(await formFieldId(now))) {
+      blocking.push({ id: "forms", reason: "This Jira site has no request types, or I can't see them, so `request_types` finds nothing." });
+    } else {
+      for (const type of rule.requestTypes) {
+        /** @type {boolean | undefined} */ let found = false;
+        for (const project of rule.projects) {
+          if (found) break;
+          try {
+            await jira.get(`/rest/servicedeskapi/servicedesk/${project}/requesttype/${type}`);
+            found = true;
+          } catch (err) {
+            if (!(err instanceof SourceError)) throw err;
+            // Without this one permission the form cannot be checked, but it can still be compared.
+            if (err.status === 401 || err.status === 403) found = undefined;
+            else if (err.status !== 404) throw err;
+          }
+          if (found === undefined) break;
+        }
+        if (found === false) other.push({ id: `form:${type}`, title: "Check the form", reason: `I can't find the form \`${type}\` in ${where}. The rule stays on, but it may never match.` });
+      }
+    }
+    const result = { at: now, blocking, other };
+    checked.set(id, result);
+    return result;
+  }
+
+  /**
+   * The change that brought each ticket into one of the rule's statuses from outside them. Only
+   * asked for tickets that have changed since the last time.
+   * @param {Rule} rule @param {Ticket[]} tickets
+   */
+  async function entriesOf(rule, tickets) {
+    const id = watchIdOf(rule);
+    const known = entries.get(id) ?? new Map();
+    const open = tickets.filter((t) => known.get(t.id)?.updated !== t.updated);
+    if (open.length > 0) {
+      const wanted = new Set(rule.statuses.map((s) => s.toLowerCase()));
+      /** @param {any} item @param {"from" | "to"} side */
+      const inside = (item, side) => {
+        const name = Object.hasOwn(item, `${side}String`) ? String(item[`${side}String`]).toLowerCase() : "";
+        return wanted.has(String(item[side])) || (name !== "" && wanted.has(name));
+      };
+      /** @type {Map<string, { entry: string, at: number }>} */ const latest = new Map();
+      /** @type {string | undefined} */ let next;
+      do {
+        const body = await jira.ask("/rest/api/3/changelog/bulkfetch", {
+          issueIdsOrKeys: open.map((t) => t.id), fieldIds: ["status"], maxResults: 1000, ...(next ? { nextPageToken: next } : {}),
+        });
+        if (!Array.isArray(body?.issueChangeLogs)) throw unreadable("no history");
+        for (const log of body.issueChangeLogs) for (const change of log?.changeHistories ?? []) {
+          if (!/^[0-9]{1,19}$/.test(String(change?.id))) throw unreadable("a change without an ID");
+          const at = time(change.created);
+          const enters = (change.items ?? []).some((/** @type {any} */ i) => i?.fieldId === "status" && inside(i, "to") && !inside(i, "from"));
+          // The order of the answer is not relied on.
+          if (enters && at >= (latest.get(String(log.issueId))?.at ?? 0)) latest.set(String(log.issueId), { entry: String(change.id), at });
+        }
+        next = typeof body.nextPageToken === "string" ? body.nextPageToken : undefined;
+      } while (next);
+      for (const t of open) known.set(t.id, { updated: t.updated, ...(latest.get(t.id) ?? { entry: "created", at: t.created }) });
+    }
+    const current = new Set(tickets.map((t) => t.id));
+    for (const key of known.keys()) if (!current.has(key)) known.delete(key);
+    entries.set(id, known);
+    return known;
+  }
+
+  /** @param {Rule} rule @param {Ticket} ticket @param {string} revision @param {number} at */
+  const candidate = (rule, ticket, revision, at) => ({
+    key: `${rule.event}:${rule.name}:${ticket.id}`, event: rule.event, rule, revision, at,
+    url: `${siteUrl}/browse/${ticket.key}`, label: ticket.key, title: ticket.title, data: { id: ticket.id },
+  });
+
+  /** @param {number} read */
+  const tooMany = (read) => ({
+    id: "many", title: "Too many tickets", reason: `More than ${count(read, "ticket")} match this rule. I only look at that many.`,
+    next: "Narrow the rule down, for example with a label.",
+  });
+
+  /**
+   * New tickets, oldest first. `cursor` is where the search starts. It stays on the oldest
+   * ticket that still waits, so nothing is lost when a limit holds work back or the Gateway
+   * is down for a while.
+   * @param {Rule} rule @param {{ now: number, watch: import("openclaw-events-core").Watch, isHandled(key: string, revision: string): boolean }} context
+   */
+  async function pollCreated(rule, { now, watch, isHandled }) {
+    const { data } = watch;
+    const start = Number(data.start ?? now);
+    const cursor = Number(data.cursor ?? now);
+    const minutes = Math.ceil((now - cursor) / MINUTE) + 1;
+    const { tickets, complete, last } = await search(rule, `${filterJql(rule)} AND created >= "-${minutes}m" ORDER BY created ASC`, { now, pages: MAX_NEW_PAGES });
+    const problems = await filterProblems(rule);
+    if (problems.length) return { candidates: [], problems };
+    const candidates = tickets.filter((t) => t.created >= start).map((t) => candidate(rule, t, "created", t.created));
+    const waiting = candidates.filter((c) => !isHandled(c.key, c.revision)).map((c) => c.at);
+    data.start = start;
+    // Jira only searches by the minute, and the search starts up to two minutes early. When the
+    // list was cut off, the next one has to start after its end, or it would be the same again.
+    data.cursor = Math.max(cursor, Math.min(now - SETTLE_MS, complete ? Infinity : last + 2 * MINUTE, ...waiting));
+    return { candidates, problems: complete ? [] : [{
+      id: "flood", title: "Too many new tickets", reason: `More than ${count(MAX_NEW_PAGES * PAGE, "ticket")} came in at once. I look at that many at a time, so I may miss some.`,
+      next: "Check the newest tickets by hand.",
+    }] };
+  }
+
+  /**
+   * Tickets that match now, and since when. A ticket that leaves and comes back is new work.
+   * @param {Rule} rule @param {{ now: number, watch: import("openclaw-events-core").Watch }} context
+   */
+  async function pollMatching(rule, { now, watch }) {
+    const { tickets, complete } = await search(rule, filterJql(rule), { now });
+    const byStatus = rule.event === "ticket_entered_status" ? await entriesOf(rule, tickets) : undefined;
+    const problems = await filterProblems(rule);
+    if (problems.length) return { candidates: [], problems };
+
+    /** On the first good poll everything that matches is left alone. */
+    const first = watch.data.known === undefined;
+    /** @type {Record<string, Known>} */ const known = (watch.data.known ??= {});
+    for (const t of tickets) {
+      const { entry, at } = byStatus?.get(t.id) ?? { entry: "match", at: now };
+      if (known[t.id]?.entry !== entry) known[t.id] = { entry, revision: `${entry}@${now}`, at, ...(first ? { old: true } : {}) };
+      else delete known[t.id]?.goneAt;
+    }
+    if (complete) {
+      const current = new Set(tickets.map((t) => t.id));
+      for (const [id, k] of Object.entries(known)) {
+        if (current.has(id)) continue;
+        k.goneAt ??= now;
+        if (now - k.goneAt >= GONE_MS) delete known[id];
+      }
+    }
+    const candidates = tickets.flatMap((t) => {
+      const k = known[t.id];
+      return k && !k.old ? [candidate(rule, t, k.revision, k.at)] : [];
+    });
+    return { candidates, problems: complete ? [] : [tooMany(MAX_PAGES * PAGE)] };
+  }
+
+  return {
+    system: "Jira",
+    watchId: watchIdOf,
+
+    async poll(rule, context) {
+      const { blocking, other } = await placeProblems(rule, context.now).catch(async (err) => {
+        // A project that is not there answers with a 404 here. Jira's own check says it in words.
+        const problems = err instanceof SourceError && err.status === 404 ? await filterProblems(rule) : [];
+        if (problems.length === 0) throw err;
+        return { blocking: problems, other: [] };
+      });
+      if (blocking.length) return { candidates: [], problems: blocking };
+      const result = rule.event === "ticket_created" ? await pollCreated(rule, context) : await pollMatching(rule, context);
+      return { ...result, problems: [...result.problems, ...other] };
+    },
+
+    async confirm(found) {
+      const id = String(found.data?.id);
+      if (!/^[0-9]{1,19}$/.test(id)) return undefined;
+      try {
+        const { tickets } = await search(found.rule, `${filterJql(found.rule)} AND id = ${id}`, { now: clock(), sure: id });
+        const [ticket] = tickets;
+        return ticket ? candidate(found.rule, ticket, found.revision, found.at) : undefined;
+      } catch (err) {
+        if (err instanceof SourceError && err.status === 404) return undefined; // the ticket was deleted
+        throw err;
+      }
+    },
+
+    openingMessage: (c) => `${tag(c.rule.icon, c.rule.name)} ${link(label(c.label), c.url)}${c.title ? `: ${plain(c.title)}` : ""}`,
+    followUpMessage: (c, round) => `${c.event === "ticket_entered_status" ? "Back in the status" : "Matches again"} (round ${round}).`,
+    facts(c, { round, attempt }) {
+      const what = c.event === "ticket_created" ? "is new" : c.event === "ticket_entered_status" ? "entered a status this rule watches" : "started to match this rule's filter";
+      return [`The ticket ${c.url} ${what} (round ${round}, attempt ${attempt}). It may have changed since, so read it first.`];
+    },
+    isUrl: (url) => url.startsWith(`${siteUrl}/browse/`) && TICKET.test(url.slice(`${siteUrl}/browse/`.length)),
+  };
+}

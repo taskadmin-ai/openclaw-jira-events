@@ -1,0 +1,221 @@
+# Jira Events for OpenClaw
+
+Starts an [OpenClaw](https://github.com/openclaw/openclaw) agent when something happens in Jira, without anyone asking.
+
+| Event | Starts when |
+|---|---|
+| `ticket_created` | a new ticket matches the rule |
+| `ticket_entered_status` | a ticket moves into a status you name, for example "Ready for QA" |
+| `ticket_matched` | a ticket starts to match the rule, for example because it got a label or was assigned to the agent |
+
+You write short rules in a YAML file: which event, which tickets, and what the agent should do. The plugin polls Jira Cloud, so Jira needs no webhook, app or automation, and the Gateway needs no public address. No model runs until there is work.
+
+For every ticket the plugin posts a tagged message in your channel, then the agent does its reporting in that message's thread:
+
+> 📥 **[qa-ready]** ACME-288: Add a planning option
+>
+> 🆕 **[help-desk-intake]** DESK-1042
+>
+> 🎯 **[assigned-to-me]** ACME-301: Export fails for large files
+>
+> ⏸️ **[qa-ready]** Paused on ACME-240
+
+Slack and Discord are supported. The plugin itself only reads Jira. It has no function that changes a ticket.
+
+## Two files, two owners
+
+**The rules file** says what starts the agent and what it does. It belongs to the team, in a Git repository where changes are reviewed.
+
+**The host config** (`openclaw.json`) says how far rules can go: which projects, which model, how much at once. It belongs to the operator. A rule cannot go past it.
+
+## Rules
+
+A complete example is in [`examples/jira.yml`](examples/jira.yml).
+
+```yaml
+version: 1
+report_to: slack:channel:C0123456789 # #agent-events
+
+rules:
+  - name: qa-ready
+    event: ticket_entered_status
+    projects: [ACME]
+    statuses: [10001] # Ready for QA
+    labels: [agent-qa]
+    instructions: |
+      Test every acceptance criterion and post the result as a comment.
+      Never move the ticket.
+```
+
+Every rule has these:
+
+| Setting | Meaning |
+|---|---|
+| `name` | Lower case letters, digits and hyphens. Shown in every message, so people can search for it. |
+| `event` | One of the three events above. |
+| `projects` | Project keys. |
+| `instructions` | What the agent should do, in plain language. Name a skill if you have one. |
+
+These choose the tickets. Use any of them with any event. **A list means any of its entries. Settings are combined, so a ticket has to pass all of them.**
+
+| Setting | Meaning |
+|---|---|
+| `statuses` | IDs (`10001`) or names (`"Ready for QA"`). An ID survives when someone renames the status. Needed for `ticket_entered_status`. |
+| `types` | Issue types, such as `Bug`. |
+| `labels` | Labels. |
+| `components` | Components. |
+| `assignees` | `me` for the agent's own account, `none`, or account IDs. |
+| `parents` | Epics or other parents, by key. |
+| `request_types` | Forms of Jira Service Management, by number. |
+| `jql` | Anything else, in Jira's own query language and without `ORDER BY`. |
+
+And these are optional:
+
+| Setting | Meaning |
+|---|---|
+| `show_summary` | `false` keeps the ticket's summary out of the channel. The plugin then does not even read it. |
+| `icon` | One emoji or a shortcode in quotes, `":rocket:"`. Each event has a default. ⏸️ is reserved. |
+| `report_to` | Another channel for this rule. `slack:channel:<id>` or `discord:channel:<id>`. |
+
+Some filters that need `jql`:
+
+```yaml
+jql: labels = agent AND labels = mobile          # both labels
+jql: labels is EMPTY OR labels != no-agent       # everything without a label
+jql: priority in (High, Highest) AND sprint in openSprints()
+```
+
+**Finding the numbers.** The ID of a status is in the address of its page under *Settings, Work items, Statuses*, and in the answer to `/rest/api/3/project/<KEY>/statuses`. The number of a form is in the address of its page in the customer portal: `/portal/1/group/2/create/25` is form `25`.
+
+**Swimlanes.** A board column stands for one or more statuses, so use those. A swimlane is a view on a filter, so use what the lane is made of: a label, an assignee, an epic or its JQL.
+
+Every setting is checked, and an unknown one is refused, so a typo cannot go unnoticed. A refused rule is announced in the channel at the top of the file.
+
+Check a file before merging it. The names after the file are the projects the host allows:
+
+    node bin/check-rules.js path/to/jira.yml ACME DESK
+
+There is also a [JSON schema](schema/jira-events.schema.json) for editors. The checker is the same code the plugin runs, so it has the last word. Neither asks Jira.
+
+### Mistakes that Jira keeps quiet about
+
+Jira's search does not say when a project, status or component does not exist. It answers with an empty list, just like when there are no such tickets. A token that lost its access looks the same. So the plugin has every filter confirmed by Jira on each poll, and says in the channel what is wrong with it.
+
+Two things nobody can check for you: a label that no one uses yet, and a condition that is valid but never true.
+
+### When a change takes effect
+
+The plugin reads the file every few seconds. New instructions apply to new work right away. When a rule's filter changes, the rule starts afresh: whatever matches at that moment is left alone.
+
+By default the file is used only when its content is exactly what the last commit in its checkout holds. If it cannot be used, the last good version stays active, also after a restart, and the channel is told. That check catches a half-finished edit. It does not prove that a change was reviewed.
+
+### What each event does exactly
+
+**`ticket_created`** Tickets that were created before the rule went live are left alone. Fields that are filled in during the first ten minutes still count, for example a label that an automation adds. Tickets that arrive while the Gateway is down, or while a limit holds the rule back, are picked up later, oldest first.
+
+**`ticket_entered_status`** Tickets that are in the status when the rule goes live are left alone. A ticket that leaves and comes back is a new round in the same thread, also when that happens between two polls. Moving between two statuses of the same rule is no new entry. A ticket that qualifies later, while it is in the status, starts at that moment.
+
+**`ticket_matched`** Tickets that match when the rule goes live are left alone. A ticket that stops matching for more than a minute or two and then matches again is a new round. So taking a label off and putting it back asks for another run.
+
+Just before a run starts, the plugin asks Jira once more whether the ticket still matches, past the search index. A ticket that someone else has taken care of in the meantime is skipped.
+
+## Limits, and how you hear about them
+
+| Limit | Default | Host setting |
+|---|---|---|
+| Runs per ticket and rule | 5 | `maxRoundsPerTicket` |
+| Tries when a run fails | 3 | `maxAttempts` |
+| Runs per rule and UTC day | 25 | `maxRunsPerRulePerDay` |
+| Runs at once | 1 | `maxInFlight` |
+
+Work over the daily limit stays in line. When several rules have work, the one with the fewest runs that day goes first.
+
+**When the plugin stops or skips work, it says so.** The message comes from the plugin's own code, not from a model, so it appears even when the agent is the problem. Each is posted once. If a message cannot be delivered, the plugin keeps trying and reports a failed service in `openclaw health`.
+
+Jira allows a paid site 100 searches a second. A rule asks two questions a minute.
+
+## Safety
+
+- **Anyone who can create or change a ticket can start the agent**, within your rules. In a service project that can be every customer with access to the portal. Use `request_types`, or a label that only your team can set.
+- **Nothing that was typed into a ticket is put in the agent's task.** It holds your instructions, the ticket's link and some numbers. The agent is told to treat what it reads in Jira as untrusted.
+- **A trigger is not a permission.** Instructions such as "never move the ticket" are not a technical block. The agent has whatever Jira access its account has.
+- **Summaries are shown in your channel.** For sensitive projects set `show_summary: false`.
+
+More in [SECURITY.md](SECURITY.md).
+
+## Install
+
+Needs OpenClaw 2026.12.18 or later, Jira Cloud, and a Slack or Discord channel the agent can post in.
+
+    openclaw plugins install git:github.com/taskadmin-ai/openclaw-jira-events@v0.1.0 --no-enable --accept-capabilities
+
+Always name a version. The plugin runs next to your agent's credentials, so an update should be a decision and not a surprise.
+
+Give the agent its own Atlassian account. The plugin takes two kinds of API token:
+
+| Account | Environment of the Gateway |
+|---|---|
+| Service account | `ATLASSIAN_API_TOKEN` and `ATLASSIAN_CLOUD_ID` |
+| Personal account | `ATLASSIAN_API_TOKEN` and `ATLASSIAN_EMAIL` |
+
+The cloud ID is shown at `https://<your site>/_edge/tenant_info`. A token with scopes needs `read:jira-work`, and for checking the numbers of forms also `read:servicedesk-request`. Without the second one, forms still work, but a wrong number is not announced.
+
+Then add the host config. If you use `plugins.allow`, add `jira-events` to it. The change makes the Gateway reconnect its chat channels, so pick a quiet moment.
+
+```json5
+plugins: {
+  entries: {
+    "jira-events": {
+      enabled: true,
+      config: {
+        rulesFile: "/path/to/checkout/events/jira.yml",
+        siteUrl: "https://acme.atlassian.net",
+        allowedProjects: ["ACME", "DESK"],
+      },
+    },
+  },
+}
+```
+
+The Gateway log shows `jira-events: loaded 3 rules, refused 0`.
+
+### Host settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `rulesFile` | required | Absolute path of the rules file. |
+| `allowedProjects` | required | Project keys that rules may use. |
+| `siteUrl` | `ATLASSIAN_SITE_URL` | Address of the Jira site. |
+| `cloudId` | `ATLASSIAN_CLOUD_ID` | For the token of a service account. |
+| `email` | `ATLASSIAN_EMAIL` | For the token of a personal account. When both are there, this one is used. |
+| `jiraToken` | `ATLASSIAN_API_TOKEN`, then `JIRA_API_TOKEN` | Leave it out to use the environment. |
+| `requireCommittedRules` | `true` | Use the rules file only when it is committed. |
+| `agentId` | `main` | The agent that does the work. |
+| `model` | the agent's own | An alias or `provider/model`. Also needs `subagent: { allowModelOverride: true }` beside `config`. |
+| `pollSeconds` | 60 | How often to look. |
+| `jobTimeoutSeconds` | 3600 | When a run that no longer answers counts as failed. One that still works gets three times as long. |
+
+The limits above are host settings too. A setting that is given but cannot be used is never replaced by its default without a word. The plugin then does not start, and `openclaw health` says which setting it is.
+
+## Known limits
+
+- Jira Cloud only.
+- For `ticket_entered_status` and `ticket_matched`, a rule looks at up to 1000 matching tickets. The channel is told when there are more.
+- For `ticket_created`, up to 10,000 new tickets are read in one poll. The channel is told when an import brings more.
+- A ticket that enters a status and leaves it again between two polls is not seen.
+- A ticket that moves to another project keeps its history with the rule only when that project is in the rule too.
+- State is kept in `<state dir>/jira-events/state.json`. It holds ticket keys, links and times, and no text from tickets. A ticket is forgotten 30 days after its last run or after the rule last matched it, whichever is later.
+
+## Development
+
+The parts that are not about Jira live in [openclaw-events-core](https://github.com/taskadmin-ai/openclaw-events-core). Use the Node version in `.nvmrc`.
+
+    npm ci
+    npm test
+    npm run check-example
+
+Type checking needs the OpenClaw SDK types. `.github/workflows/ci.yml` shows how to get them.
+
+## License
+
+[MIT](LICENSE)

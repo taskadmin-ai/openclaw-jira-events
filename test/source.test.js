@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { INTAKE, LABELLED, QA, SITE, file, host } from "./helpers.js";
+
+const finish = async (h) => { h.end(); await h.tick(); };
+
+test("a ticket that enters the status gets a message and a run", async () => {
+  const h = host(file(QA));
+  const t = h.jira.create("ACME", { summary: "Login <!channel> is broken" });
+  await h.tick();
+  assert.equal(h.started.length, 0);
+  h.jira.move(t, "101");
+  await h.tick();
+  assert.deepEqual(h.texts(), [`📥 **[qa-ready]** [${t.key}](<${SITE}/browse/${t.key}>): Login ‹!channel› is broken`]);
+  assert.match(h.started[0].message, new RegExp(`The ticket ${SITE}/browse/${t.key} entered a status this rule watches \\(round 1, attempt 1\\)`));
+  assert.doesNotMatch(h.started[0].message, /Login/, "nothing that was typed into the ticket reaches the task");
+  await finish(h);
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("what is in the status when the rule goes live is left alone, until it comes back", async () => {
+  const h = host(file(QA));
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 0);
+  h.jira.move(t, "102");
+  await h.tick();
+  h.jira.move(t, "101");
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("coming back is a new round in the same thread, also between two polls", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  await finish(h);
+  h.jira.move(t, "100");
+  h.jira.move(t, "101");
+  await h.tick();
+  assert.equal(h.started.length, 2);
+  assert.match(h.started[1].message, /round 2/);
+  assert.deepEqual([h.sent[1].text, h.sent[1].threadId], ["Back in the status (round 2).", "m1"]);
+});
+
+test("moving between two statuses of the rule is no new entry, and names work like IDs", async () => {
+  const h = host(file(QA.replace("[101]", '["ready for qa", QA]')));
+  await h.tick();
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  assert.equal(h.started.length, 0, "the pretend search is exact about names, as a check of the test itself");
+  h.rules = file(QA.replace("[101]", '["Ready for QA", QA]'));
+  h.jira.move(t, "100");
+  await h.tick();
+  h.jira.move(t, "101");
+  await h.tick();
+  await finish(h);
+  h.jira.move(t, "102");
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("another change to a ticket in the status starts nothing", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  await finish(h);
+  h.jira.label(t, ["x"]);
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("a ticket that qualifies later, while it is in the status, starts then", async () => {
+  const h = host(file(QA.replace("statuses: [101]", "statuses: [101]\n    labels: [agent]")));
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  h.jira.label(t, ["agent"]);
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("taking the label off and putting it back asks for another round", async () => {
+  const h = host(file(LABELLED));
+  await h.tick();
+  const t = h.jira.create("ACME", { labels: ["agent"] });
+  await h.tick();
+  assert.match(h.started[0].message, /started to match this rule's filter/);
+  await finish(h);
+  h.jira.label(t, []);
+  for (let i = 0; i < 3; i += 1) await h.tick();
+  h.jira.label(t, ["agent"]);
+  await h.tick();
+  assert.equal(h.started.length, 2);
+  assert.equal(h.sent[1].text, "Matches again (round 2).");
+});
+
+test("a ticket that drops out of the search for a moment is no new work", async () => {
+  const h = host(file(LABELLED));
+  await h.tick();
+  const t = h.jira.create("ACME", { labels: ["agent"] });
+  await h.tick();
+  await finish(h);
+  h.jira.lag.add(t.id);
+  await h.tick();
+  h.jira.lag.clear();
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("losing access looks like an empty list, and must not start everything again later", async () => {
+  const h = host(file(LABELLED, INTAKE), { maxInFlight: 5 });
+  await h.tick();
+  h.jira.create("ACME", { labels: ["agent"] });
+  await h.tick();
+  h.end();
+  await h.tick();
+  h.jira.blind = true; // every search answers with nothing now, and no error
+  for (let i = 0; i < 5; i += 1) await h.tick();
+  const missed = h.jira.create("DESK", { form: "25" });
+  await h.tick(30 * 60_000);
+  assert.match(h.paused()[0], /\*\*\[labelled\]\*\* Nothing to watch\nJira does not accept this rule's filter, so it finds nothing\. The value 'ACME' does not exist/);
+  h.jira.blind = false;
+  await h.tick();
+  assert.equal(h.started.length, 2, "only the ticket that was created in the meantime");
+  assert.match(h.started[1].message, new RegExp(missed.key));
+});
+
+test("the ticket is asked for again just before the start, past the search index", async () => {
+  const h = host(file(QA), { maxInFlight: 1 });
+  await h.tick();
+  const [a, b] = [h.jira.create("ACME"), h.jira.create("ACME")];
+  h.jira.move(a, "101");
+  h.clock += 1000;
+  h.jira.move(b, "101");
+  await h.tick();
+  h.jira.move(b, "103"); // done by a person while it waited
+  h.end();
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 1);
+  assert.ok(h.jira.calls.some((c) => c.query.get("reconcileIssues") === a.id));
+});
+
+test("a deleted ticket is dropped", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  h.startDown = true;
+  await h.tick();
+  h.startDown = false;
+  h.jira.tickets = [];
+  await h.tick(5 * 60_000);
+  assert.equal(h.started.length, 0);
+  assert.equal(h.failures.at(-1), "ok");
+});
+
+test("new tickets start by form, oldest first, and older ones are left alone", async () => {
+  const h = host(file(INTAKE));
+  h.jira.create("DESK", { form: "25" });
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.length, 0);
+  h.jira.create("DESK", { form: "26" });
+  h.jira.create("DESK");
+  const first = h.jira.create("DESK", { form: "25" });
+  h.clock += 1000;
+  h.jira.create("DESK", { form: "25" });
+  await h.tick();
+  assert.match(h.started[0].message, new RegExp(`${first.key} is new`));
+  await finish(h);
+  await finish(h);
+  await h.tick();
+  assert.equal(h.started.length, 2);
+});
+
+test("a form or label that is set shortly after creation still counts", async () => {
+  const h = host(file(INTAKE));
+  await h.tick();
+  const t = h.jira.create("DESK");
+  for (let i = 0; i < 5; i += 1) await h.tick();
+  t.form = "25";
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("new tickets are not lost while a limit holds them back or the Gateway is down", async () => {
+  const h = host(file(INTAKE), { maxRunsPerRulePerDay: 1 });
+  await h.tick();
+  for (let i = 0; i < 3; i += 1) h.jira.create("DESK", { form: "25" });
+  const ran = async () => { await h.tick(); h.end(); await h.tick(); return h.started.length; };
+  assert.equal(await ran(), 1);
+  assert.equal(await ran(), 1);
+  h.clock += 24 * 3_600_000;
+  h.boot();
+  assert.equal(await ran(), 2);
+  h.jira.create("DESK", { form: "25" });
+  h.clock += 24 * 3_600_000;
+  h.boot();
+  assert.equal(await ran(), 3);
+  h.clock += 24 * 3_600_000;
+  assert.equal(await ran(), 4);
+  h.clock += 24 * 3_600_000;
+  assert.equal(await ran(), 4);
+});
+
+test("once nothing waits, the search for new tickets starts ten minutes back", async () => {
+  const h = host(file(INTAKE));
+  for (let i = 0; i < 30; i += 1) await h.tick();
+  const last = h.jira.calls.filter((c) => /created >=/.test(c.query.get("jql") ?? "")).at(-1);
+  assert.match(last.query.get("jql"), /created >= "-1[123]m"/);
+});
+
+test("an import of many tickets is read to the end", async () => {
+  const h = host(file(INTAKE), { maxInFlight: 2000, maxRunsPerRulePerDay: 5000 });
+  h.jira.pageSize = 2;
+  await h.tick();
+  for (let i = 0; i < 50; i += 1) h.jira.create("DESK", { form: i % 2 ? "25" : "26" });
+  await h.tick();
+  assert.deepEqual([h.started.length, h.paused().length], [25, 0]);
+});
+
+test("an import that is too large is announced, and does not stop the rule for good", async () => {
+  const h = host(file(INTAKE), { maxInFlight: 2000, maxRunsPerRulePerDay: 5000 });
+  h.jira.pageSize = 1; // 100 pages of one ticket
+  await h.tick();
+  for (let i = 0; i < 150; i += 1) h.jira.create("DESK", { form: "25" });
+  await h.tick();
+  assert.match(h.paused()[0], /Too many new tickets\nMore than 10000 tickets came in at once\. .* I may miss some\./);
+  for (let i = 0; i < 15; i += 1) { for (const id of Object.keys(h.runs)) h.runs[id] = "ok"; await h.tick(); }
+  const later = h.jira.create("DESK", { form: "25" });
+  await h.tick();
+  assert.match(h.started.at(-1).message, new RegExp(later.key));
+});
+
+test("a filter that matches more than can be read is announced, and nothing counts as gone", async () => {
+  const h = host(file(LABELLED), { maxInFlight: 100 });
+  h.jira.pageSize = 1;
+  await h.tick();
+  for (let i = 0; i < 12; i += 1) h.jira.create("ACME", { labels: ["agent"] });
+  await h.tick();
+  assert.match(h.paused()[0], /Too many tickets\nMore than 1000 tickets match this rule/);
+  assert.equal(h.started.length, 10);
+});
+
+test("a ticket that falls off a list that was cut short is not taken as gone", async () => {
+  const h = host(file(LABELLED), { maxInFlight: 100 });
+  h.jira.pageSize = 1;
+  await h.tick();
+  const own = h.jira.create("ACME", { labels: ["agent"] });
+  await h.tick();
+  await finish(h);
+  const others = Array.from({ length: 10 }, () => h.jira.create("ACME", { labels: ["agent"] }));
+  h.jira.tickets = [...others, own];
+  for (let i = 0; i < 4; i += 1) await h.tick();
+  h.jira.tickets = [own];
+  await h.tick();
+  await h.tick();
+  assert.equal(h.started.filter((r) => r.message.includes(own.key)).length, 1);
+});
+
+test("mistakes that Jira keeps quiet about are announced", async () => {
+  for (const [rule, why] of [
+    [QA.replace("[101]", "[555]"), /The value '555' does not exist|can have the status "555"/],
+    [QA.replace("[101]", '["No such"]'), /No ticket in `ACME` can have the status "No such"\./],
+    [QA.replace("[101]", "[900]"), /No ticket in `ACME` can have the status "900"/],
+    [LABELLED.replace("labels: [agent]", 'jql: "nofield = 1"'), /Field 'nofield' does not exist/],
+    [INTAKE.replace("[25]", "[99]"), /Check the form\nI can't find the form `99` in `DESK`/],
+  ]) {
+    const h = host(file(rule));
+    await h.tick();
+    await h.tick();
+    assert.equal(h.paused().length, 1, rule);
+    assert.match(h.paused()[0], why);
+  }
+  const h = host(file(QA));
+  h.jira.projects = [];
+  await h.tick();
+  assert.match(h.paused()[0], /The value 'ACME' does not exist/, "a missing project is named, not reported as HTTP 404");
+});
+
+test("a rule that is repaired in Jira starts working by itself, and leaves alone what is there", async () => {
+  const h = host(file(QA));
+  h.jira.usedStatuses = ["100"];
+  const t = h.jira.create("ACME", { status: "101" });
+  await h.tick();
+  assert.equal(h.paused().length, 1);
+  h.jira.usedStatuses = ["100", "101"];
+  await h.tick(3_600_000);
+  assert.equal(h.started.length, 0);
+  h.jira.move(t, "100");
+  h.jira.move(t, "101");
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("without the permission to look up forms, the rule still works", async () => {
+  const h = host(file(INTAKE));
+  h.jira.formScope = false;
+  await h.tick();
+  h.jira.create("DESK", { form: "25" });
+  await h.tick();
+  assert.deepEqual([h.started.length, h.paused().length], [1, 0]);
+});
+
+test("a rule's own JQL cannot reach another project", async () => {
+  const h = host(file(LABELLED.replace("labels: [agent]", 'jql: "a = 1 OR project = OTHER"')));
+  await h.tick();
+  h.jira.create("OTHER");
+  await h.tick();
+  assert.equal(h.started.length, 0);
+});
+
+test("the summary can be kept out of the channel, and is not even read then", async () => {
+  const h = host(file(`${INTAKE}\n    show_summary: false`));
+  await h.tick();
+  const t = h.jira.create("DESK", { form: "25", summary: "Private matter" });
+  await h.tick();
+  assert.deepEqual(h.texts(), [`🆕 **[intake]** [${t.key}](<${SITE}/browse/${t.key}>)`]);
+  assert.ok(h.jira.calls.every((c) => !(c.query.get("fields") ?? "").includes("summary")));
+  assert.doesNotMatch(h.saved + h.logs.join(), /Private/);
+});
+
+test("the summary is shown and never saved", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  h.jira.move(h.jira.create("ACME", { summary: "Very special words" }), "101");
+  await h.tick();
+  assert.match(h.texts()[0], /Very special words/);
+  assert.doesNotMatch(h.saved + h.logs.join() + JSON.stringify(h.started), /Very special/);
+});
+
+test("answers that make no sense change nothing", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  const before = JSON.stringify(h.engine.state.watches);
+  for (const body of ["not json", "null", "{}", '{"issues":[{"id":"1","key":"../x","fields":{}}]}', '{"issues":[{"id":"1","key":"ACME-1","fields":{"created":"soon"}}]}']) {
+    h.jira.badBody = body;
+    await h.tick();
+    assert.equal(JSON.stringify(h.engine.state.watches), before, body);
+  }
+  await h.tick(11 * 60_000);
+  assert.match(h.paused()[0], /Jira problem\nI can't get what I need from Jira \(an answer that cannot be read\)/);
+});
+
+test("an expired token is named", async () => {
+  const h = host(file(QA));
+  h.jira.down = 401;
+  await h.tick();
+  await h.tick(11 * 60_000);
+  assert.match(h.paused()[0], /the token is not accepted\. Has it expired\?/);
+});
+
+test("when Jira asks for a pause, nothing is sent until it is over", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  h.jira.down = 429;
+  h.jira.retryAfter = 300;
+  await h.tick();
+  const { length } = h.jira.calls;
+  h.jira.down = 0;
+  await h.tick();
+  await h.tick();
+  assert.equal(h.jira.calls.length, length);
+  await h.tick(300_000);
+  assert.ok(h.jira.calls.length > length);
+});
+
+test("Jira is asked for English, because its words end up in the channel", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  assert.ok(h.jira.calls.length > 0 && h.jira.calls.every((c) => c.headers["Accept-Language"] === "en"));
+});
+
+test("a quiet rule costs two calls a minute", async () => {
+  const h = host(file(QA));
+  h.jira.move(h.jira.create("ACME"), "101");
+  await h.tick();
+  const { length } = h.jira.calls;
+  for (let i = 0; i < 10; i += 1) await h.tick();
+  assert.equal(h.jira.calls.length - length, 20);
+});

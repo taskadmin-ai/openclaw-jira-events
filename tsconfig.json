@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "maxNodeModuleJsDepth": 3,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "paths": {
+      "openclaw/plugin-sdk/*": ["./.openclaw-sdk/package/dist/plugin-sdk/*"]
+    }
+  },
+  "include": ["index.js", "src/**/*.js", "bin/**/*.js", "scripts/**/*.js"]
+}

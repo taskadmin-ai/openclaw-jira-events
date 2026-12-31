@@ -1,0 +1,35 @@
+# What starts the agent from Jira without anyone asking.
+version: 1
+report_to: slack:channel:C0123456789 # #agent-events
+
+rules:
+  - name: qa-ready
+    event: ticket_entered_status
+    projects: [ACME]
+    statuses: [10001] # Ready for QA. The ID stays the same when the column is renamed
+    types: [Story, Bug]
+    labels: [agent-qa]
+    instructions: |
+      Check first that the ticket has acceptance criteria, an environment and test data.
+      If something is missing, say in a comment what it is, and stop.
+      Otherwise test every acceptance criterion and post the result as a comment.
+      Never move the ticket.
+
+  - name: help-desk-intake
+    event: ticket_created
+    projects: [DESK]
+    request_types: [25, 31] # the numbers of the forms
+    show_summary: false # summaries here can hold names
+    report_to: slack:channel:C9876543210 # #help-desk, instead of the channel at the top
+    instructions: |
+      Sort the ticket: what is asked, how urgent it is, and which team it belongs to.
+      Post that in the thread. Do not change the ticket and do not answer the customer.
+
+  - name: assigned-to-me
+    icon: "🙋" # optional, each event has a default
+    event: ticket_matched
+    projects: [ACME, DESK]
+    assignees: [me]
+    jql: statusCategory != Done AND priority in (High, Highest)
+    instructions: |
+      Read the ticket and its comments. Post a short plan in the thread and wait for an answer.

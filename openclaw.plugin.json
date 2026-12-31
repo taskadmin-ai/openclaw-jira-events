@@ -1,0 +1,104 @@
+{
+  "id": "jira-events",
+  "name": "Jira Events",
+  "description": "Polls Jira and starts one agent run per event: new tickets, tickets that enter a status, and tickets that start matching a filter.",
+  "categories": [
+    "developer-tools"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        {
+          "path": "jiraToken",
+          "expected": "string"
+        }
+      ]
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "rulesFile": {
+        "type": "string",
+        "description": "Required. Absolute path of the YAML rules file."
+      },
+      "allowedProjects": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,49}$"
+        },
+        "description": "Required. Project keys that rules may use. A rule that names anything else is refused."
+      },
+      "siteUrl": {
+        "type": "string",
+        "description": "Address of the Jira site, such as https://acme.atlassian.net. Leave out to use ATLASSIAN_SITE_URL from the Gateway environment."
+      },
+      "cloudId": {
+        "type": "string",
+        "description": "ID of the Atlassian site, for the token of a service account. Leave out to use ATLASSIAN_CLOUD_ID."
+      },
+      "email": {
+        "type": "string",
+        "description": "Only for the token of a personal account: the email address of that account. Leave out to use ATLASSIAN_EMAIL."
+      },
+      "jiraToken": {
+        "type": "string",
+        "description": "Leave out to use ATLASSIAN_API_TOKEN, then JIRA_API_TOKEN, from the Gateway environment."
+      },
+      "requireCommittedRules": {
+        "type": "boolean",
+        "default": true,
+        "description": "Use the rules file only when its content is what the last commit holds."
+      },
+      "agentId": {
+        "type": "string",
+        "default": "main",
+        "description": "The configured agent that does the work."
+      },
+      "model": {
+        "type": "string",
+        "description": "Optional model for the runs: a provider/model reference or an alias from the Gateway config. Needs subagent.allowModelOverride on this plugin's entry."
+      },
+      "maxInFlight": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 1,
+        "description": "Runs at once, over all rules."
+      },
+      "maxRunsPerRulePerDay": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 25,
+        "description": "Runs per rule and UTC day. Work over the limit waits for the next day."
+      },
+      "maxRoundsPerTicket": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 5,
+        "description": "How often one rule may start on the same ticket."
+      },
+      "maxAttempts": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 3,
+        "description": "Tries for one piece of work when a run fails."
+      },
+      "pollSeconds": {
+        "type": "integer",
+        "minimum": 15,
+        "default": 60
+      },
+      "jobTimeoutSeconds": {
+        "type": "integer",
+        "minimum": 60,
+        "default": 3600
+      }
+    }
+  }
+}
