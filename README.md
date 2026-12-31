@@ -63,11 +63,23 @@ These choose the tickets. Use any of them with any event. **A list means any of 
 | `statuses` | IDs (`10001`) or names (`"Ready for QA"`). An ID survives when someone renames the status. Needed for `ticket_entered_status`. |
 | `types` | Issue types, such as `Bug`. |
 | `labels` | Labels. |
-| `components` | Components. |
+| `components` | Components. Every project has its own list, and some have none. |
 | `assignees` | `me` for the agent's own account, `none`, or account IDs. |
 | `parents` | Epics or other parents, by key. |
 | `request_types` | Forms of Jira Service Management, by number. |
+| `fields` | Any other field, custom ones too. See below. |
 | `jql` | Anything else, in Jira's own query language and without `ORDER BY`. |
+
+**Other fields.** `fields` takes the name of a field as you see it in Jira, and the values that count:
+
+```yaml
+fields:
+  Team: [Mobile, Web]          # Mobile or Web
+  Severity: [High]             # and High
+  customfield_10050: [Beta]    # by ID, when two fields have the same name
+```
+
+This works for fields with something to choose from or a number: dropdowns, checkboxes, people, dates, `Priority`, `Sprint`. It does not work for free text. A field or option that does not exist is announced in the channel, with the name Jira could not find. The exception is people: write an account ID, because Jira does not report a wrong one.
 
 And these are optional:
 
@@ -83,6 +95,8 @@ Some filters that need `jql`:
 jql: labels = agent AND labels = mobile                       # both labels
 jql: labels is EMPTY OR labels != no-agent                    # everything except this label
 jql: priority in (High, Highest) AND sprint in openSprints()  # urgent, in the current sprint
+jql: Team is EMPTY                                            # a field that nobody has filled in
+jql: Developer = currentUser()                                # the agent, in a field for people
 jql: due <= 2d AND statusCategory != Done                     # due soon and still open
 ```
 

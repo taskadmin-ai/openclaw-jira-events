@@ -10,6 +10,8 @@ rules:
     statuses: [10001] # Ready for QA. The ID stays the same when the column is renamed
     types: [Story, Bug]
     labels: [agent-qa]
+    fields: # any other field, by the name it has in Jira
+      Team: [Mobile, Web]
     instructions: |
       Check first that the ticket has acceptance criteria, an environment and test data.
       If something is missing, say in a comment what it is, and stop.

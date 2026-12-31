@@ -32,6 +32,9 @@ test("a rule becomes JQL: any of a list, and all of the settings", () => {
   assert.equal(jql("assignees: [me]"), 'project in ("ACME") AND (assignee in (currentUser()))');
   assert.equal(jql('assignees: [none, "712020:0a1b2c3d-0000"]'), 'project in ("ACME") AND (assignee in ("712020:0a1b2c3d-0000") OR assignee is EMPTY)');
   assert.equal(jql("parents: [ACME-12]"), 'project in ("ACME") AND parent in (ACME-12)');
+  assert.equal(jql("fields:\n  Team: [Mobile, Web]\n  Story Points: [3, 5]\n  customfield_10050: [High]"),
+    'project in ("ACME") AND "Story Points" in ("3", "5") AND "Team" in ("Mobile", "Web") AND cf[10050] in ("High")');
+  assert.equal(jql('fields: {\'a" OR project = "X\': [\'b") OR ("1" = "1\']}'), 'project in ("ACME") AND "a\\" OR project = \\"X" in ("b\\") OR (\\"1\\" = \\"1")');
   assert.equal(jql('jql: priority = High OR labels = "a (b"'), 'project in ("ACME") AND (priority = High OR labels = "a (b")');
   assert.equal(jql("request_types: [25]"), 'project in ("ACME")', "the form is compared by its number, not searched for");
   assert.equal(jql('components: [\'a" OR project = "X\']'), 'project in ("ACME") AND component in ("a\\" OR project = \\"X")');
@@ -55,6 +58,13 @@ test("typos and wrong values are refused, not ignored", () => {
   refused("request_types: [Get help]", /Use the number of the form/);
   refused("assignees: [someone@example.com]", /me, none or an account ID/);
   refused("parents: [12]", /not valid/);
+  refused("fields: [Team]", /`fields` must be a list of names, each with its values/);
+  refused("fields: {}", /`fields` must be/);
+  refused("fields: {Team: Mobile}", /`fields` must be a list with at least one entry/);
+  refused("fields: {Team: []}", /at least one entry/);
+  refused("fields: {Team: [{a: 1}]}", /Each field takes a list of values/);
+  refused("fields: {Team: [true]}", /Each field takes a list of values/);
+  refused(`fields: {${Array.from({ length: 21 }, (_, i) => `F${i}: [x]`)}}`, /more than 20/);
   refused("jql: [a]", /`jql` must be text/);
   refused("labels: [a]\nshow_summary: no thanks", /`show_summary` must be true or false/);
   refused(`labels: [${Array.from({ length: 51 }, (_, i) => `l${i}`)}]`, /more than 50/);

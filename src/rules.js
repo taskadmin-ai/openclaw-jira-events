@@ -8,12 +8,12 @@ import { PROJECT } from "./settings.js";
  * @typedef {"ticket_created" | "ticket_entered_status" | "ticket_matched"} EventName
  * @typedef {{
  *   projects: string[], statuses: string[], types: string[], labels: string[], components: string[],
- *   assignees: string[], parents: string[], requestTypes: string[], jql: string, showSummary: boolean,
+ *   assignees: string[], parents: string[], requestTypes: string[], fields: Array<[string, string[]]>, jql: string, showSummary: boolean,
  * }} JiraFields every list means "any of these", and an empty one means "does not matter"
  * @typedef {import("openclaw-events-core").Rule<JiraFields>} Rule
  */
 
-const FILTERS = ["statuses", "types", "labels", "components", "assignees", "parents", "request_types", "jql"];
+const FILTERS = ["statuses", "types", "labels", "components", "assignees", "parents", "request_types", "fields", "jql"];
 const FIELDS = ["projects", ...FILTERS, "show_summary"];
 /** @type {Record<EventName, { icon: string, fields: string[] }>} */
 export const EVENTS = {
@@ -23,11 +23,13 @@ export const EVENTS = {
 };
 
 const MAX_ENTRIES = 50;
+const MAX_FIELDS = 20;
 const MAX_JQL = 2000;
 const NUMBER = /^[1-9][0-9]{0,18}$/;
 /** A name as people type it in Jira. It is always quoted, so what matters is that it is one line. */
 const NAME = /^(?!\s)[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,255}(?<!\s)$/u;
 const LABEL = /^[^\s\p{Cc}\p{Cf}]{1,255}$/u;
+const CUSTOM_FIELD = /^customfield_([0-9]{1,10})$/;
 const ACCOUNT = /^(?:me|none|[A-Za-z0-9:_-]{10,128})$/;
 export const TICKET = /^([A-Z][A-Z0-9_]{1,49})-[1-9][0-9]{0,9}$/;
 
@@ -73,6 +75,26 @@ function mixedList(value, field, ok, example) {
 }
 
 /**
+ * `fields`: any other field by its name, or by its ID when two fields share a name. Whether a
+ * field and its values exist is for Jira to say, on the first poll.
+ * @param {unknown} value @returns {{ fields: Array<[string, string[]]>, error?: undefined } | { error: string, fields?: undefined }}
+ */
+function fieldMap(value) {
+  const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
+  if (entries.length === 0) return { error: "`fields` must be a list of names, each with its values, for example `Team: [Mobile]`" };
+  if (entries.length > MAX_FIELDS) return { error: `\`fields\` has more than ${MAX_FIELDS} entries` };
+  /** @type {Array<[string, string[]]>} */ const fields = [];
+  for (const [name, values] of entries) {
+    if (!NAME.test(name)) return { error: "`fields` has a name that is not valid" };
+    const parsed = mixedList(values, "fields", (v) => (typeof v === "number" ? Number.isFinite(v) : NAME.test(v)), "Each field takes a list of values, such as [Mobile]");
+    if (parsed.error !== undefined) return { error: parsed.error };
+    if (parsed.list.length > MAX_ENTRIES) return { error: `\`fields\` has a field with more than ${MAX_ENTRIES} values` };
+    fields.push([name, parsed.list]);
+  }
+  return { fields };
+}
+
+/**
  * @param {any} raw @param {EventName} event @param {string[]} allowedProjects
  * @returns {{ fields: JiraFields, error?: undefined } | { error: string, fields?: undefined }}
  */
@@ -84,7 +106,7 @@ function parseFields(raw, event, allowedProjects) {
 
   /** @type {JiraFields} */
   const fields = {
-    projects: projects.list, statuses: [], types: [], labels: [], components: [], assignees: [], parents: [], requestTypes: [], jql: "", showSummary: true,
+    projects: projects.list, statuses: [], types: [], labels: [], components: [], assignees: [], parents: [], requestTypes: [], fields: [], jql: "", showSummary: true,
   };
   // A number is an ID and stays the same when the name changes. A name in digits only would be taken for one.
   /** @param {string | number} v */
@@ -106,6 +128,11 @@ function parseFields(raw, event, allowedProjects) {
     if (parsed.error !== undefined) return { error: parsed.error };
     if (parsed.list.length > MAX_ENTRIES) return { error: `\`${setting}\` has more than ${MAX_ENTRIES} entries` };
     fields[field] = parsed.list;
+  }
+  if (raw.fields !== undefined) {
+    const parsed = fieldMap(raw.fields);
+    if (parsed.error !== undefined) return { error: parsed.error };
+    fields.fields = parsed.fields;
   }
   if (raw.jql !== undefined) {
     if (typeof raw.jql !== "string" || raw.jql.trim() === "") return { error: "`jql` must be text" };
@@ -148,6 +175,8 @@ export function filterJql(rule) {
     ...any("component", rule.components.map(quote)),
     ...(assignee.length ? [`(${assignee.join(" OR ")})`] : []),
     ...any("parent", rule.parents),
+    // Every value is quoted, numbers too. A bare number would mean the ID of an option.
+    ...rule.fields.flatMap(([name, values]) => any(CUSTOM_FIELD.test(name) ? name.replace(CUSTOM_FIELD, "cf[$1]") : quote(name), values.map(quote))).sort(),
     ...(rule.jql ? [`(${rule.jql})`] : []),
   ].join(" AND ");
 }
