@@ -22,6 +22,8 @@ For every ticket the plugin posts a tagged message in your channel, then the age
 
 Slack and Discord are supported. The plugin itself only reads Jira. It has no function that changes a ticket.
 
+The [announcement](https://www.taskadmin.ai/blog/jira-events-for-openclaw) walks through complete rules, and the [overview](https://www.taskadmin.ai/software/jira-events) sums the plugin up on one page.
+
 ## Two files, two owners
 
 **The rules file** says what starts the agent and what it does. It belongs to the team, in a Git repository where changes are reviewed.
@@ -43,7 +45,8 @@ rules:
     statuses: [10001] # Ready for QA
     labels: [agent-qa]
     instructions: |
-      Test every acceptance criterion and post the result as a comment.
+      Comment "👀 Testing this now" on the ticket. Test every acceptance
+      criterion, then edit that comment into the result.
       Never move the ticket.
 ```
 
@@ -189,6 +192,12 @@ A `ticket_created` rule runs once for each ticket and never again.
 A run that crashes is tried again by itself. So is one that a restart of the Gateway cut off: OpenClaw does not take it up again, so the plugin does, and tells the agent to look at what is already done. A run that ends normally counts as done, also when the result is poor: the plugin does not judge it.
 
 Two rules that match the same ticket each start a run. They do not know about each other, and with `maxInFlight` above 1 both can run at the same time.
+
+### Showing on the ticket that work is going on
+
+The plugin only reads Jira, so the ticket itself does not show that a run has started. The agent can say so. Tell it in the instructions to comment first and to edit that comment into the result, as the `qa-ready` rule in the [example file](examples/jira.yml) does. Its account needs to be allowed to comment and to edit its own comments.
+
+When a run fails for good, the first comment stays as it is. The channel says that the run failed.
 
 ### Writing a good filter
 
