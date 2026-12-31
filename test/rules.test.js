@@ -114,6 +114,14 @@ test("settings: what is missing or wrong is named, and the environment never sta
   assert.match(problems({ ...HOST, siteUrl: undefined }), /siteUrl is missing/);
   assert.match(problems({ ...HOST, cloudId: undefined }), /cloudId is missing/);
   assert.equal(problems({ ...HOST, cloudId: undefined, email: "octocat@example.com" }), "");
+  // What the config says settles how to sign in, whatever the environment holds for another tool.
+  const signIn = (raw, env) => { const x = resolveSettings({ ...HOST, cloudId: undefined, ...raw }, env); return [x.email, x.cloudId, x.problems.length]; };
+  const both = { ATLASSIAN_EMAIL: "octocat@example.com", ATLASSIAN_CLOUD_ID: CLOUD };
+  assert.deepEqual(signIn({ cloudId: CLOUD }, both), [undefined, CLOUD, 0]);
+  assert.deepEqual(signIn({ email: "hubot@example.com" }, both), ["hubot@example.com", undefined, 0]);
+  assert.match(problems({ ...HOST, cloudId: undefined }, both), /both an email and a cloudId/);
+  assert.match(problems({ ...HOST, email: "hubot@example.com" }), /both an email and a cloudId/);
+  assert.match(problems({ ...HOST, jiraToken: undefined }, { ATLASSIAN_API_TOKEN: "${NOT_THERE}", JIRA_API_TOKEN: "other" }), /ATLASSIAN_API_TOKEN in the environment has no usable value/);
   assert.match(problems({ ...HOST, jiraToken: undefined }), /no Jira token/);
   assert.match(problems({ ...HOST, allowedProjects: undefined }), /allowedProjects is missing/);
   for (const siteUrl of ["http://acme.atlassian.net", "https://acme.atlassian.net/jira", "https://user@acme.example", "acme"]) assert.match(problems({ ...HOST, siteUrl }), /siteUrl must be/, siteUrl);

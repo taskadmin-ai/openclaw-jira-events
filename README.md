@@ -143,13 +143,13 @@ There is also a [JSON schema](schema/jira-events.schema.json) for editors. The c
 
 ### Mistakes that Jira keeps quiet about
 
-Jira's search does not say when a project, status or component does not exist. It answers with an empty list, just like when there are no such tickets. A token that lost its access looks the same. So the plugin has every filter confirmed by Jira on each poll, and says in the channel what is wrong with it.
+Jira's search does not say when a project, status or component does not exist. It answers with an empty list, just like when there are no such tickets. A token that lost its access looks the same. So the plugin has every filter confirmed by Jira on each poll, and says in the channel what is wrong with it. When it is repaired in Jira, the rule goes on by itself within about five minutes.
 
 Two things nobody can check for you: a label that no one uses yet, and a condition that is valid but never true.
 
 ### When a change takes effect
 
-The plugin reads the file every few seconds. New instructions apply to new work right away. When a rule's filter changes, the rule starts afresh: whatever matches at that moment is left alone.
+The plugin reads the file every few seconds. New instructions apply to new work right away. When a rule's filter changes, the rule starts afresh: whatever matches at that moment is left alone. A rule that is refused, for example because of a typo, keeps its place. Once it is repaired it goes on where it was, and tickets that came in between are picked up.
 
 By default the file is used only when its content is exactly what the last commit in its checkout holds. If it cannot be used, the last good version stays active, also after a restart, and the channel is told. That check catches a half-finished edit. It does not prove that a change was reviewed.
 
@@ -177,18 +177,18 @@ A ticket can stay in a status, or keep matching a filter, for as long as it like
 
 A new run starts within seconds, in the same thread.
 
-**Never two runs at once on a ticket.** While the agent is on it:
+**One rule never has two runs at once on a ticket.** While the agent is on it:
 
 - Moving the ticket out and back within five minutes changes nothing, however often. The plugin says so in the thread, once. If you do want another run, do it again when the agent is done.
-- A ticket that was out for longer may have been worked on. It gets one more run when the current one has ended.
+- A ticket that was out for longer may have been worked on. It gets one more run when the current one has ended, also when it is moved to and fro after that.
 
 Moves that happen before the run has started all belong to that one run. The times above are for the default `pollSeconds`.
 
 A `ticket_created` rule runs once for each ticket and never again.
 
-A run that crashes is tried again by itself. A run that ends normally counts as done, also when the result is poor: the plugin does not judge it.
+A run that crashes is tried again by itself. So is one that a restart of the Gateway cut off: OpenClaw does not take it up again, so the plugin does, and tells the agent to look at what is already done. A run that ends normally counts as done, also when the result is poor: the plugin does not judge it.
 
-Two rules that match the same ticket each start a run. They do not know about each other.
+Two rules that match the same ticket each start a run. They do not know about each other, and with `maxInFlight` above 1 both can run at the same time.
 
 ### Writing a good filter
 
@@ -254,9 +254,9 @@ Give the agent its own Atlassian account. The plugin takes two kinds of API toke
 | Account | Environment of the Gateway |
 |---|---|
 | Service account | `ATLASSIAN_API_TOKEN` and `ATLASSIAN_CLOUD_ID` |
-| Personal account | `ATLASSIAN_API_TOKEN` and `ATLASSIAN_EMAIL` |
+| Personal account, with a token without scopes | `ATLASSIAN_API_TOKEN` and `ATLASSIAN_EMAIL` |
 
-The cloud ID is shown at `https://<your site>/_edge/tenant_info`. A token with scopes needs `read:jira-work`, and for checking the numbers of forms also `read:servicedesk-request`. Without the second one, forms still work, but a wrong number is not announced.
+The cloud ID is shown at `https://<your site>/_edge/tenant_info`. The token of a service account needs the scope `read:jira-work`, and for checking the numbers of forms also `read:servicedesk-request`. Without the second one, forms still work, but a wrong number is not announced.
 
 Then add the host config. If you use `plugins.allow`, add `jira-events` to it. The change makes the Gateway reconnect its chat channels, so pick a quiet moment.
 
@@ -283,9 +283,9 @@ The Gateway log shows `jira-events: loaded 3 rules, refused 0`.
 |---|---|---|
 | `rulesFile` | required | Absolute path of the rules file. |
 | `allowedProjects` | required | Project keys that rules may use. |
-| `siteUrl` | `ATLASSIAN_SITE_URL` | Address of the Jira site. |
+| `siteUrl` | `ATLASSIAN_SITE_URL` | Address of the Jira site. After a change, remove the state file: its links belong to the old address, and the plugin stops when they do not fit. All rules then start afresh. |
 | `cloudId` | `ATLASSIAN_CLOUD_ID` | For the token of a service account. |
-| `email` | `ATLASSIAN_EMAIL` | For the token of a personal account. When both are there, this one is used. |
+| `email` | `ATLASSIAN_EMAIL` | For the token of a personal account. Set this or `cloudId`, not both. One in the config wins over the environment. |
 | `jiraToken` | `ATLASSIAN_API_TOKEN`, then `JIRA_API_TOKEN` | Leave it out to use the environment. |
 | `requireCommittedRules` | `true` | Use the rules file only when it is committed. |
 | `agentId` | `main` | The agent that does the work. |
@@ -298,9 +298,11 @@ The limits above are host settings too. A setting that is given but cannot be us
 ## Known limits
 
 - Jira Cloud only.
-- For `ticket_entered_status` and `ticket_matched`, a rule looks at up to 1000 matching tickets. The channel is told when there are more.
+- For `ticket_entered_status` and `ticket_matched`, a rule looks at up to 1000 matching tickets, the ones that changed last. The channel is told when there are more. A `ticket_matched` rule with more than that at the beginning starts nothing until there are fewer, because it cannot tell old matches from new ones.
 - For `ticket_created`, up to 10,000 new tickets are read in one poll. The channel is told when an import brings more.
 - A ticket that enters a status and leaves it again between two polls is not seen.
+- The plugin cannot end a run. One that passes its time limit counts as failed and is tried again in the same session.
+- Whether a ticket is new is judged by the clock of the host. When that runs ahead, tickets from the first moments of a new rule are left alone.
 - A ticket that moves to another project keeps its history with the rule only when that project is in the rule too.
 - State is kept in `<state dir>/jira-events/state.json`. It holds ticket keys, links and times, and no text from tickets. A ticket is forgotten 30 days after its last run or after the rule last matched it, whichever is later.
 

@@ -22,15 +22,17 @@ Everything that is not about Jira is in [openclaw-events-core](https://github.co
 
 1. The plugin never writes to Jira.
 2. The agent's task holds the rule's instructions, plus links, IDs and numbers. Never a summary, name, status name or other text from Jira.
-3. An empty answer is not proof of anything. Confirm the filter in the same poll before a ticket counts as gone or time moves on.
+3. An empty answer is not proof of anything. Ask Jira to confirm the filter **after** the question that came back empty, before a ticket counts as gone, is dropped, or time moves on.
 4. A rule cannot reach a project the host does not allow, whatever its JQL says.
 5. When something cannot work, the channel is told. Silence is a bug.
 6. No ticket text in the state file or the log.
 
 ## Things learned the hard way
 
-- Jira's search answers 200 with an empty list for a project, status, type or component that does not exist, and for a token without access. Only `/rest/api/3/jql/parse?validation=strict` names the mistake.
+- Jira's search answers 200 with an empty list for a project, status, type or component that does not exist, and for a token without access. Only `/rest/api/3/jql/parse?validation=strict` names the mistake. JQL with broken grammar is different: the search refuses it with a 400.
 - That check accepts a status that exists anywhere on the site. Whether a project uses it is in `/rest/api/3/project/<key>/statuses`.
+- A list that is cut off says nothing about what is behind the cut. Ask for the last changes first, so that new work is always in it, and call nothing old or new before a whole list was read.
+- `at` of a candidate is when it began to wait, not when the ticket entered the status. The core takes work from before a run as seen by that run.
 - The search index lags behind the database. `reconcileIssues` with ticket IDs, 50 at most, gives the current answer for those tickets. It can give a 404 when one of them was deleted.
 - Statuses have the same name in many workflows. The ID can be the same in several projects, or different.
 - `/rest/api/3/changelog/bulkfetch` gives `created` in milliseconds, the search gives text. Do not rely on the order of the changes.

@@ -13,7 +13,7 @@ An agent that starts by itself reads text written by others. The plugin decides 
 | A rule reaches projects it should not | The host's `allowedProjects`. The query names the projects, a rule's own JQL cannot leave its brackets, and every ticket in the answer is checked again |
 | Text in a ticket steers the agent's task | The task holds only the rule's instructions, the ticket's link and numbers. The link is built from a key that matches a strict pattern |
 | A summary pings a whole channel or plants a link | It is reduced to one plain line before it is posted, and `show_summary: false` leaves it out |
-| Lost access or a deleted status makes everything look new later | An empty place in a list is only believed after Jira has confirmed the filter in the same poll |
+| Lost access or a deleted status makes everything look new later | An empty answer is only believed after Jira has confirmed the filter, on every poll and before a waiting ticket is dropped |
 | The plugin changes something in Jira | It has no function that does. It uses GET, and two questions that Jira takes as a POST |
 | The token ends up somewhere else | It is sent to one address, and redirects are not followed |
 | A half-finished edit of the rules takes effect | The file is used only when its content is what the last commit holds |

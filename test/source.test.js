@@ -317,11 +317,24 @@ test("an import of many tickets is read to the end", async () => {
   assert.deepEqual([h.started.length, h.paused().length], [25, 0]);
 });
 
+test("a large import for the rule is worked through in portions, without reading all of it each time", async () => {
+  const h = host(file(INTAKE), { maxInFlight: 1000, maxRunsPerRulePerDay: 5000 });
+  h.jira.pageSize = 2;
+  await h.tick();
+  for (let i = 0; i < 180; i += 1) h.jira.create("DESK", { form: "25" });
+  const before = h.jira.calls.length;
+  await h.tick();
+  const searches = h.jira.calls.slice(before).filter((c) => /created >=/.test(c.query.get("jql") ?? "")).length;
+  assert.equal(searches, 25, "two on a page here, up to fifty that wait");
+  for (let i = 0; i < 30; i += 1) { for (const id of Object.keys(h.runs)) h.runs[id] = "ok"; await h.tick(); }
+  assert.deepEqual([h.started.length, h.paused().length], [180, 0]);
+});
+
 test("an import that is too large is announced, and does not stop the rule for good", async () => {
   const h = host(file(INTAKE), { maxInFlight: 2000, maxRunsPerRulePerDay: 5000 });
   h.jira.pageSize = 1; // 100 pages of one ticket
   await h.tick();
-  for (let i = 0; i < 150; i += 1) h.jira.create("DESK", { form: "25" });
+  for (let i = 0; i < 150; i += 1) h.jira.create("DESK", { form: "26" }); // none of them for this rule
   await h.tick();
   assert.match(h.paused()[0], /Too many new tickets\nMore than 10000 tickets came in at once\. .* I may miss some\./);
   for (let i = 0; i < 15; i += 1) { for (const id of Object.keys(h.runs)) h.runs[id] = "ok"; await h.tick(); }
@@ -362,6 +375,8 @@ test("mistakes that Jira keeps quiet about are announced", async () => {
     [QA.replace("[101]", '["No such"]'), /No ticket in `ACME` can have the status "No such"\./],
     [QA.replace("[101]", "[900]"), /No ticket in `ACME` can have the status "900"/],
     [LABELLED.replace("labels: [agent]", 'jql: "nofield = 1"'), /Field 'nofield' does not exist/],
+    [LABELLED.replace("labels: [agent]", 'jql: "labels agent"'), /Expecting operator but got 'agent'/], // the search refuses this one with a 400
+    [INTAKE.replace("request_types: [25]", 'jql: "labels agent"'), /Expecting operator but got 'agent'/],
     [INTAKE.replace("[25]", "[99]"), /Check the form\nI can't find the form `99` in `DESK`/],
   ]) {
     const h = host(file(rule));
@@ -383,8 +398,9 @@ test("a rule that is repaired in Jira starts working by itself, and leaves alone
   await h.tick();
   assert.equal(h.paused().length, 1);
   h.jira.usedStatuses = ["100", "101"];
-  await h.tick(3_600_000);
+  await h.tick(5 * 60_000);
   assert.equal(h.started.length, 0);
+  assert.equal(Object.keys(h.engine.state.notices).length, 0);
   h.jira.move(t, "100");
   h.jira.move(t, "101");
   await h.tick();
@@ -492,4 +508,142 @@ test("a quiet rule costs two calls for each poll", async () => {
   const { length } = h.jira.calls;
   for (let i = 0; i < 10; i += 1) await h.tick();
   assert.equal(h.jira.calls.length - length, 20);
+});
+
+const S = 1000;
+const wait = async (h, ms) => { for (let d = 0; d < ms; d += 5 * S) await h.tick(5 * S); };
+
+test("a ticket in the status that loses its label for a while and gets it back runs again", async () => {
+  for (const away of [30 * S, 6 * 60 * S, 24 * 60 * 60 * S]) {
+    const h = host(file(QA.replace("statuses: [101]", "statuses: [101]\n    labels: [agent]")));
+    await wait(h, 20 * S);
+    const t = h.jira.create("ACME", { labels: ["agent"] });
+    h.jira.move(t, "101");
+    await wait(h, 30 * S);
+    h.end();
+    await wait(h, 30 * S);
+    h.jira.label(t, []);
+    await wait(h, Math.min(away, 10 * 60 * S));
+    if (away > 10 * 60 * S) await h.tick(away);
+    h.jira.label(t, ["agent"]);
+    await wait(h, 60 * S);
+    assert.equal(h.started.length, 2, `${away / S} s without the label`);
+  }
+});
+
+test("a label that was off for a while during the run earns another one", async () => {
+  const h = host(file(QA.replace("statuses: [101]", "statuses: [101]\n    labels: [agent]")));
+  await wait(h, 20 * S);
+  const t = h.jira.create("ACME", { labels: ["agent"] });
+  h.jira.move(t, "101");
+  await wait(h, 30 * S);
+  h.jira.label(t, []);
+  await wait(h, 6 * 60 * S);
+  h.jira.label(t, ["agent"]);
+  await wait(h, 20 * S);
+  assert.equal(h.started.length, 1);
+  h.end();
+  await wait(h, 30 * S);
+  assert.equal(h.started.length, 2);
+});
+
+test("with more matches than can be read, what matched before the rule went live is still left alone", async () => {
+  const h = host(file(LABELLED), { maxInFlight: 100 });
+  h.jira.pageSize = 1; // ten pages of one ticket
+  const old = Array.from({ length: 15 }, () => h.jira.create("ACME", { labels: ["agent"] }));
+  await wait(h, 30 * S);
+  assert.match(h.paused()[0], /Not started yet\nMore than 1000 tickets match this rule, so I can't tell which ones are new\. Nothing starts until fewer do\./);
+  h.jira.label(old[0], []); // one of the first ten leaves, so the eleventh moves up
+  await wait(h, 30 * S);
+  assert.equal(h.started.length, 0);
+  for (const t of old.slice(1, 8)) h.jira.label(t, []);
+  await wait(h, 30 * S);
+  h.jira.create("ACME", { labels: ["agent"] });
+  await wait(h, 30 * S);
+  assert.equal(h.started.length, 1, "live as soon as the whole list was read, for what comes from then on");
+});
+
+test("a ticket that enters a crowded status is found, because the last change comes first", async () => {
+  const h = host(file(QA), { maxInFlight: 100 });
+  h.jira.pageSize = 1;
+  const old = Array.from({ length: 30 }, () => h.jira.create("ACME"));
+  for (const t of old) h.jira.move(t, "101");
+  await wait(h, 20 * S);
+  const t = h.jira.create("ACME");
+  h.clock += S;
+  h.jira.move(t, "101");
+  await wait(h, 20 * S);
+  assert.equal(h.started.length, 1);
+  assert.match(h.started[0].message, new RegExp(t.key));
+  h.jira.label(old[3], ["x"]); // a comment on an old one brings it to the top, and that is no entry
+  await wait(h, 20 * S);
+  assert.equal(h.started.length, 1);
+});
+
+test("a ticket that waits is not dropped when Jira answers with nothing for a moment", async () => {
+  const h = host(file(INTAKE));
+  await h.tick();
+  h.jira.create("DESK", { form: "25" });
+  h.clock += 1000;
+  h.jira.create("DESK", { form: "25" });
+  await h.tick();
+  h.end();
+  h.jira.blind = true; // the account loses its access
+  await h.tick(5 * S); // the first run ends, and the second ticket is next, on a pass without a poll
+  h.jira.blind = false;
+  for (let i = 0; i < 5; i += 1) await h.tick();
+  assert.equal(h.started.length, 2);
+});
+
+test("a run that fails while access is lost is tried again when access is back", async () => {
+  const h = host(file(QA));
+  await wait(h, 20 * S);
+  h.jira.move(h.jira.create("ACME"), "101");
+  await wait(h, 20 * S);
+  h.jira.blind = true;
+  h.end("error");
+  await wait(h, 30 * S);
+  h.jira.blind = false;
+  await wait(h, 5 * 60 * S);
+  assert.equal(h.started.length, 2);
+  assert.ok(!h.paused().some((t) => /no longer applies/.test(t)));
+});
+
+test("access that is lost in the middle of a poll makes no ticket count as gone", async () => {
+  const h = host(file(LABELLED));
+  const t = h.jira.create("ACME", { labels: ["agent"] }); // matched before the rule went live
+  await wait(h, 20 * S);
+  h.jira.lag.add(t.id); // missing from the list, so it is asked for by itself
+  let searches = 0;
+  h.jira.onSearch = () => { searches += 1; h.jira.blind = searches > 1; }; // and just then the access is gone
+  await wait(h, 10 * S);
+  assert.ok(searches > 1);
+  h.jira.onSearch = undefined;
+  h.jira.blind = false;
+  h.jira.lag.clear();
+  await wait(h, 60 * S);
+  assert.equal(h.started.length, 0);
+});
+
+test("new tickets are not lost while the rule is refused for a moment", async () => {
+  const h = host(file(INTAKE));
+  await h.tick();
+  h.rules = file(INTAKE.replace("request_types", "request_type"));
+  await h.tick();
+  h.jira.create("DESK", { form: "25" });
+  await h.tick(3_600_000);
+  assert.equal(h.started.length, 0);
+  h.rules = file(INTAKE);
+  await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
+test("a history without an end is given up on", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  h.jira.endless = true;
+  h.jira.move(h.jira.create("ACME"), "101");
+  await h.tick();
+  assert.equal(h.started.length, 0);
+  assert.ok(h.logs.some((l) => /a history without an end/.test(l)));
 });

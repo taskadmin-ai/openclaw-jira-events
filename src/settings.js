@@ -20,8 +20,11 @@ export function resolveSettings(raw = {}, env = {}) {
   };
   const site = read.givenOrEnv("siteUrl", "ATLASSIAN_SITE_URL")?.replace(/\/+$/, "").toLowerCase();
   const siteUrl = matching("siteUrl", site, SITE, "the address of the Jira site, such as https://acme.atlassian.net");
-  const email = matching("email", read.givenOrEnv("email", "ATLASSIAN_EMAIL"), EMAIL, "the email address of the token's account");
-  const cloudId = matching("cloudId", read.givenOrEnv("cloudId", "ATLASSIAN_CLOUD_ID"), CLOUD_ID, "the ID of the Atlassian site, 32 hexadecimal digits with hyphens");
+  // They stand for two ways to sign in. One that is written in the config settles it, whatever
+  // the environment holds for another tool.
+  const own = { email: raw.email !== undefined, cloudId: raw.cloudId !== undefined };
+  const email = own.cloudId && !own.email ? undefined : matching("email", read.givenOrEnv("email", "ATLASSIAN_EMAIL"), EMAIL, "the email address of the token's account");
+  const cloudId = own.email && !own.cloudId ? undefined : matching("cloudId", read.givenOrEnv("cloudId", "ATLASSIAN_CLOUD_ID"), CLOUD_ID, "the ID of the Atlassian site, 32 hexadecimal digits with hyphens");
   const jiraToken = read.givenOrEnv("jiraToken", "ATLASSIAN_API_TOKEN", "JIRA_API_TOKEN");
   const allowedProjects = [...new Set(read.list("allowedProjects", PROJECT, 'project keys, such as "ACME"'))];
   const settings = {
@@ -31,6 +34,7 @@ export function resolveSettings(raw = {}, env = {}) {
   if (problems.length === 0) {
     if (!siteUrl) problems.push("siteUrl is missing. It is the address of the Jira site, such as https://acme.atlassian.net");
     if (!jiraToken) problems.push("no Jira token. Provide ATLASSIAN_API_TOKEN in the Gateway environment");
+    if (email && cloudId) problems.push("there is both an email and a cloudId. Set the one that belongs to the token in the config: cloudId for a service account, email for a personal account");
     if (!email && !cloudId) problems.push("cloudId is missing. A token of a personal account needs email instead");
     if (allowedProjects.length === 0) problems.push("allowedProjects is missing, so no rule can be used");
   }

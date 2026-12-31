@@ -61,6 +61,7 @@ export function fakeJira(clock) {
     return m ? m[1].split(", ").map((v) => v.replace(/^"|"$/g, "")) : undefined;
   };
   const errorsIn = (jql) => {
+    if (makesNoSense(jql)) return ["Error in the JQL Query: Expecting operator but got 'agent'."];
     if (jira.blind) return listed(jql, "project").map((p) => `The value '${p}' does not exist for the field 'project'.`);
     return [
       ...listed(jql, "project").filter((p) => !jira.projects.includes(p)).map((p) => `The value '${p}' does not exist for the field 'project'.`),
@@ -68,6 +69,8 @@ export function fakeJira(clock) {
       ...(jql.includes("nofield") ? ["Field 'nofield' does not exist or you do not have permission to view it."] : []),
     ];
   };
+  /** What the real search refuses with a 400. For a name that does not exist it stays quiet. */
+  const makesNoSense = (jql) => /\blabels agent\b/.test(jql);
   const find = (jql, sure) => {
     if (errorsIn(jql).length) return [];
     const projects = listed(jql, "project");
@@ -92,10 +95,12 @@ export function fakeJira(clock) {
     if (path === "/rest/api/3/search/jql") {
       const jql = searchParams.get("jql");
       const sure = searchParams.getAll("reconcileIssues");
-      if (sure.length > 50) return reply({}, 400);
+      if (sure.length > 50 || makesNoSense(jql)) return reply({ errorMessages: ["Error in the JQL Query"] }, 400);
       if (sure.some((id) => !jira.tickets.some((t) => t.id === id))) return reply({}, 404);
+      jira.onSearch?.();
       const found = find(jql, sure);
       if (/ORDER BY created ASC/.test(jql)) found.sort((a, b) => a.created - b.created);
+      if (/ORDER BY updated DESC/.test(jql)) found.sort((a, b) => b.updated - a.updated);
       const from = Number(searchParams.get("nextPageToken") ?? 0);
       const page = found.slice(from, from + jira.pageSize);
       const more = from + jira.pageSize < found.length;
@@ -112,6 +117,7 @@ export function fakeJira(clock) {
     if (path === "/rest/api/3/changelog/bulkfetch") {
       const { issueIdsOrKeys } = JSON.parse(init.body);
       // Newest first, as seen on a real site. The order is not to be relied on.
+      if (jira.endless) return reply({ issueChangeLogs: [], nextPageToken: "more" });
       return reply({ issueChangeLogs: jira.tickets.filter((t) => issueIdsOrKeys.includes(t.id) && t.changes.length).map((t) => ({ issueId: t.id, changeHistories: [...t.changes].reverse() })) });
     }
     if (path === "/rest/api/3/field") return reply([{ id: "summary", schema: { system: "summary" } }, { id: "customfield_77", schema: { custom: "com.atlassian.servicedesk:vp-origin" } }]);
