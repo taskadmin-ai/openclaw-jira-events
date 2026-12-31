@@ -134,7 +134,7 @@ export function host(rules, config = {}, options = {}) {
   const settings = resolveSettings({ ...HOST, ...config }, {});
   h = testHost({
     id: "jira-events", rules, settings, parse: (source) => parseRules(source, settings.allowedProjects), ...options,
-    createSource: (now) => createJiraSource({ jira: createJira({ ...settings, fetchImpl: jira.fetch, now }), siteUrl: settings.siteUrl, now }),
+    createAdapter: (now) => createJiraSource({ jira: createJira({ ...settings, fetchImpl: jira.fetch, now }), siteUrl: settings.siteUrl, now }),
   });
   return Object.assign(h, { jira });
 }

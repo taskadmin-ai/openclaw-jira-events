@@ -56,7 +56,7 @@ const idsOf = (map) => Object.keys(map).filter((id) => /^[0-9]{1,19}$/.test(id))
 
 /**
  * @param {{ jira: import("./jira.js").Jira, siteUrl: string, now?: () => number }} options
- * @returns {import("openclaw-events-core").Source<JiraFields>}
+ * @returns {import("openclaw-events-core").Adapter<JiraFields>}
  */
 export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
   /** When each ticket last changed and which change brought it into the status, by watch. @type {Map<string, Map<string, { updated: string, entry: string, at: number, bounced?: boolean }>>} */
