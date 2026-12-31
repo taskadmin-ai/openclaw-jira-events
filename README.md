@@ -176,7 +176,7 @@ jql: created <= -14d  # fine: starts once, when the ticket is two weeks old
 |---|---|---|
 | Runs per ticket and rule | 5 | `maxRoundsPerTicket` |
 | Tries when a run fails | 3 | `maxAttempts` |
-| Runs per rule and UTC day | 200 | `maxRunsPerRulePerDay` |
+| Runs per rule and UTC day | 100 | `maxRunsPerRulePerDay` |
 | Runs at once | 1 | `maxInFlight` |
 
 The daily limit is high on purpose. It is there to stop a runaway, such as a filter that matches far more than you meant, and not normal work. Set it lower for a rule set that should stay small. Work over it stays in line for the next day. When several rules have work, the one with the fewest runs that day goes first.
