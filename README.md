@@ -157,7 +157,7 @@ By default the file is used only when its content is exactly what the last commi
 
 **`ticket_created`** Tickets that were created before the rule went live are left alone. Fields that are filled in during the first ten minutes still count, for example a label that an automation adds. Tickets that arrive while the Gateway is down, or while a limit holds the rule back, are picked up later, oldest first.
 
-**`ticket_entered_status`** Tickets that are in the status when the rule goes live are left alone. A ticket that leaves and comes back is a new round in the same thread, also when that happens between two polls. Moving between two statuses of the same rule is no new entry. A ticket that qualifies later, while it is in the status, starts at that moment.
+**`ticket_entered_status`** Tickets that are in the status when the rule goes live are left alone. A ticket that leaves and comes back is a new round in the same thread, also when that happens between two polls. Moving between two statuses of the same rule is no new entry. A ticket that qualifies later, while it is in the status, starts at that moment, unless more tickets match than the rule can look at (see [Known limits](#known-limits)).
 
 **`ticket_matched`** Tickets that match when the rule goes live are left alone. A ticket that stops matching and then matches again is a new round.
 
@@ -298,7 +298,7 @@ The limits above are host settings too. A setting that is given but cannot be us
 ## Known limits
 
 - Jira Cloud only.
-- For `ticket_entered_status` and `ticket_matched`, a rule looks at up to 1000 matching tickets, the ones that changed last. The channel is told when there are more. A `ticket_matched` rule with more than that at the beginning starts nothing until there are fewer, because it cannot tell old matches from new ones.
+- For `ticket_entered_status` and `ticket_matched`, a rule looks at up to 1000 matching tickets, the ones that changed last. The channel is told when there are more. A `ticket_matched` rule with more than that at the beginning starts nothing until there are fewer, because it cannot tell old matches from new ones. A `ticket_entered_status` rule still starts for tickets that enter the status, but not for ones that were in it before and only qualify now.
 - For `ticket_created`, up to 10,000 new tickets are read in one poll. The channel is told when an import brings more.
 - A ticket that enters a status and leaves it again between two polls is not seen.
 - The plugin cannot end a run. One that passes its time limit counts as failed and is tried again in the same session.
