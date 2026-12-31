@@ -17,6 +17,8 @@ const MAX_PAGES = 10;
 const MAX_NEW_PAGES = 100;
 /** A form can be filled in, and a new ticket can be labelled by an automation, a moment after it was created. */
 const SETTLE_MS = 10 * MINUTE;
+/** A ticket that is back sooner than this was only moved to and fro. Nobody has fixed anything in between. */
+const BOUNCE_MS = 5 * MINUTE;
 /** So many tickets can be looked up past the search index in one call. */
 const SURE_AT_ONCE = 50;
 const FORM_FIELD = "com.atlassian.servicedesk:vp-origin";
@@ -26,7 +28,7 @@ const FORM_FIELD = "com.atlassian.servicedesk:vp-origin";
  * @typedef {import("./rules.js").JiraFields} JiraFields
  * @typedef {import("openclaw-events-core").WatchProblem} WatchProblem
  * @typedef {{ id: string, key: string, created: number, updated: string, title?: string }} Ticket
- * @typedef {{ entry: string, revision: string, at: number, old?: boolean }} Known
+ * @typedef {{ entry: string, revision: string, at: number, old?: boolean, bounced?: boolean }} Known
  *   a ticket that matches. `entry` names the change that brought it into the status. `old` marks
  *   one that matched already when the rule went live
  */
@@ -46,7 +48,7 @@ const unreadable = (what) => new SourceError(`Jira returned ${what}`, { status: 
  * @returns {import("openclaw-events-core").Source<JiraFields>}
  */
 export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
-  /** When each ticket last changed and which change brought it into the status, by watch. @type {Map<string, Map<string, { updated: string, entry: string, at: number }>>} */
+  /** When each ticket last changed and which change brought it into the status, by watch. @type {Map<string, Map<string, { updated: string, entry: string, at: number, bounced?: boolean }>>} */
   const entries = new Map();
   /** What was found wrong with a rule's statuses and forms, looked up hourly. @type {Map<string, { at: number, blocking: WatchProblem[], other: WatchProblem[] }>} */
   const checked = new Map();
@@ -190,7 +192,7 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
         const name = Object.hasOwn(item, `${side}String`) ? String(item[`${side}String`]).toLowerCase() : "";
         return wanted.has(String(item[side])) || (name !== "" && wanted.has(name));
       };
-      /** @type {Map<string, { entry: string, at: number }>} */ const latest = new Map();
+      /** @type {Map<string, Array<{ id: string, at: number, enters: boolean }>>} */ const moves = new Map();
       /** @type {string | undefined} */ let next;
       do {
         const body = await jira.ask("/rest/api/3/changelog/bulkfetch", {
@@ -200,13 +202,23 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
         for (const log of body.issueChangeLogs) for (const change of log?.changeHistories ?? []) {
           if (!/^[0-9]{1,19}$/.test(String(change?.id))) throw unreadable("a change without an ID");
           const at = time(change.created);
-          const enters = (change.items ?? []).some((/** @type {any} */ i) => i?.fieldId === "status" && inside(i, "to") && !inside(i, "from"));
-          // The order of the answer is not relied on.
-          if (enters && at >= (latest.get(String(log.issueId))?.at ?? 0)) latest.set(String(log.issueId), { entry: String(change.id), at });
+          const crosses = (change.items ?? []).find((/** @type {any} */ i) => i?.fieldId === "status" && inside(i, "to") !== inside(i, "from"));
+          if (!crosses) continue;
+          const id = String(log.issueId);
+          moves.set(id, [...(moves.get(id) ?? []), { id: String(change.id), at, enters: inside(crosses, "to") }]);
         }
         next = typeof body.nextPageToken === "string" ? body.nextPageToken : undefined;
       } while (next);
-      for (const t of open) known.set(t.id, { updated: t.updated, ...(latest.get(t.id) ?? { entry: "created", at: t.created }) });
+      for (const t of open) {
+        // The order of the answer is not relied on. Two moves in one instant go by their number.
+        const mine = (moves.get(t.id) ?? []).sort((a, b) => a.at - b.at || Number(a.id) - Number(b.id));
+        const last = mine.findLastIndex((m) => m.enters);
+        const entry = mine[last];
+        const left = mine[last - 1];
+        known.set(t.id, entry
+          ? { updated: t.updated, entry: entry.id, at: entry.at, ...(left && entry.at - left.at < BOUNCE_MS ? { bounced: true } : {}) }
+          : { updated: t.updated, entry: "created", at: t.created });
+      }
     }
     const current = new Set(tickets.map((t) => t.id));
     for (const key of known.keys()) if (!current.has(key)) known.delete(key);
@@ -214,10 +226,10 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
     return known;
   }
 
-  /** @param {Rule} rule @param {Ticket} ticket @param {string} revision @param {number} at */
-  const candidate = (rule, ticket, revision, at) => ({
+  /** @param {Rule} rule @param {Ticket} ticket @param {string} revision @param {number} at @param {boolean} [bounced] */
+  const candidate = (rule, ticket, revision, at, bounced) => ({
     key: `${rule.event}:${rule.name}:${ticket.id}`, event: rule.event, rule, revision, at,
-    url: `${siteUrl}/browse/${ticket.key}`, label: ticket.key, title: ticket.title, data: { id: ticket.id },
+    url: `${siteUrl}/browse/${ticket.key}`, label: ticket.key, title: ticket.title, data: { id: ticket.id }, ...(bounced ? { bounced } : {}),
   });
 
   /** @param {number} read */
@@ -267,20 +279,35 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
     /** On the first good poll everything that matches is left alone. */
     const first = watch.data.known === undefined;
     /** @type {Record<string, Known>} */ const known = (watch.data.known ??= {});
+    /** When tickets stopped matching, for as long as that may turn out to be only a moment. @type {Record<string, { at: number, entry: string }>} */
+    const left = (watch.data.left ??= {});
+    for (const [id, l] of Object.entries(left)) if (now - l.at >= BOUNCE_MS) delete left[id];
     for (const t of tickets) {
-      const { entry, at } = byStatus?.get(t.id) ?? { entry: "match", at: now };
-      if (known[t.id]?.entry !== entry) known[t.id] = { entry, revision: `${entry}@${now}`, at, ...(first ? { old: true } : {}) };
+      const found = byStatus?.get(t.id) ?? { entry: "match", at: now };
+      const { entry } = found;
+      if (known[t.id]?.entry === entry) continue;
+      // With a new entry, Jira's history has the exact times. Without one, only the filter
+      // stopped matching for a while, and all there is to go by is when that was seen.
+      const back = left[t.id]?.entry === entry;
+      const at = back ? now : found.at;
+      const bounced = back || found.bounced;
+      known[t.id] = { entry, revision: `${entry}@${now}`, at, ...(first ? { old: true } : {}), ...(bounced ? { bounced } : {}) };
+      delete left[t.id];
     }
     if (complete) {
       // The search index can lag, so a ticket that is missing from the list is asked for by itself.
       const listed = new Set(tickets.map((t) => t.id));
       const missing = Object.keys(known).filter((id) => !listed.has(id));
       const still = new Set((await lookUp(rule, missing, now)).map((t) => t.id));
-      for (const id of missing) if (!still.has(id)) delete known[id];
+      for (const id of missing) {
+        if (still.has(id)) continue;
+        left[id] = { at: now, entry: known[id]?.entry ?? "" };
+        delete known[id];
+      }
     }
     const candidates = tickets.flatMap((t) => {
       const k = known[t.id];
-      return k && !k.old ? [candidate(rule, t, k.revision, k.at)] : [];
+      return k && !k.old ? [candidate(rule, t, k.revision, k.at, k.bounced)] : [];
     });
     return { candidates, problems: complete ? [] : [tooMany(MAX_PAGES * PAGE)] };
   }

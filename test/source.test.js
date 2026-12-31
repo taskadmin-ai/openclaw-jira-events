@@ -105,6 +105,56 @@ test("taking the label off and putting it back asks for another round", async ()
   assert.equal(h.sent[1].text, "Matches again (round 2).");
 });
 
+test("moving a ticket to and fro starts one run, before it and during it", async () => {
+  const S = 1000;
+  const h = host(file(QA), { maxInFlight: 5 });
+  const wait = async (ms) => { for (let d = 0; d < ms; d += 5 * S) await h.tick(5 * S); };
+  await wait(20 * S);
+  const t = h.jira.create("ACME");
+  const bounce = async (away) => { h.jira.move(t, "100"); await wait(away); h.jira.move(t, "101"); await wait(5 * S); };
+  h.jira.move(t, "101");
+  for (const away of [0, 0, 5 * S, 0, 10 * S, 30 * S, 60 * S]) await bounce(away); // the run starts somewhere in here
+  assert.equal(h.started.length, 1);
+  assert.equal(h.sent.filter((m) => /does not start a second run/.test(m.text)).length, 1);
+  await wait(30 * S);
+  h.end();
+  await wait(120 * S);
+  assert.equal(h.started.length, 1, "and none when it is done");
+  await bounce(0);
+  await wait(15 * S);
+  assert.equal(h.started.length, 2, "asked for again after the run");
+});
+
+test("a ticket that was sent back for a while during the run is tested again", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  h.jira.move(t, "100");
+  await h.tick(10 * 60_000);
+  h.jira.move(t, "101");
+  await h.tick();
+  assert.equal(h.started.length, 1);
+  await finish(h);
+  await h.tick();
+  assert.equal(h.started.length, 2);
+});
+
+test("a label that is taken off and put back during the run starts no second one", async () => {
+  const h = host(file(LABELLED));
+  await h.tick();
+  const t = h.jira.create("ACME", { labels: ["agent"] });
+  await h.tick();
+  h.jira.label(t, []);
+  await h.tick();
+  h.jira.label(t, ["agent"]);
+  await h.tick();
+  await finish(h);
+  for (let i = 0; i < 3; i += 1) await h.tick();
+  assert.equal(h.started.length, 1);
+});
+
 test("a ticket that stays in the status for weeks, with comments and restarts, runs once", async () => {
   const h = host(file(QA));
   await h.tick();

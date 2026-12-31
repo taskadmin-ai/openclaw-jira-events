@@ -134,7 +134,14 @@ A ticket can stay in a status, or keep matching a filter, for as long as it like
 | Take a label off and put it back, or change whatever else the filter looks at | Half a minute in between. There is no history to go by, so the plugin has to look while the ticket is out |
 | Ask in the ticket's thread | Not at all. This reaches the session that did the work, and it does not count as a round |
 
-A new run starts within seconds, in the same thread. When the last run is still going, the new one waits for it to end. The times are for the default `pollSeconds`.
+A new run starts within seconds, in the same thread.
+
+**Never two runs at once on a ticket.** While the agent is on it:
+
+- Moving the ticket out and back within five minutes changes nothing, however often. The plugin says so in the thread, once. If you do want another run, do it again when the agent is done.
+- A ticket that was out for longer may have been worked on. It gets one more run when the current one has ended.
+
+Moves that happen before the run has started all belong to that one run. The times above are for the default `pollSeconds`.
 
 A `ticket_created` rule runs once for each ticket and never again.
 
