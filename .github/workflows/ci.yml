@@ -1,0 +1,49 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        openclaw: ["2026.12.18", "latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run check-example
+      - name: Get the OpenClaw ${{ matrix.openclaw }} SDK types
+        run: |
+          mkdir -p .openclaw-sdk
+          npm pack "openclaw@${{ matrix.openclaw }}" --ignore-scripts --pack-destination .openclaw-sdk
+          tar -xzf .openclaw-sdk/openclaw-*.tgz -C .openclaw-sdk
+      - run: npm run typecheck
+
+  # `engines` allows Node from 24.16.0, the oldest that OpenClaw runs on. The types are those
+  # of the Node in .nvmrc, so the type check cannot notice an API that an older Node lacks.
+  # Running the tests on exactly that version can.
+  oldest-node:
+    name: test (Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.16.0 # the lower bound of `engines` in package.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run check-example

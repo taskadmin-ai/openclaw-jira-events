@@ -1,0 +1,249 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Jira events for OpenClaw",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "report_to",
+    "rules"
+  ],
+  "definitions": {
+    "channel": {
+      "type": "string",
+      "pattern": "^(slack|discord):channel:[A-Za-z0-9]{1,40}$"
+    }
+  },
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "report_to": {
+      "$ref": "#/definitions/channel",
+      "description": "Where messages go, for example slack:channel:C0123456789."
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "event",
+          "projects",
+          "instructions"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$",
+            "description": "Shown in every message."
+          },
+          "event": {
+            "enum": [
+              "ticket_created",
+              "ticket_entered_status",
+              "ticket_matched"
+            ]
+          },
+          "projects": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{1,49}$"
+            },
+            "description": "Project keys."
+          },
+          "statuses": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "description": "Status IDs, or names in quotes. IDs survive a rename."
+          },
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            },
+            "description": "Issue types, for example Bug."
+          },
+          "labels": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^\\S+$"
+            },
+            "description": "Any of these labels."
+          },
+          "components": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            },
+            "description": "Any of these components."
+          },
+          "assignees": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            },
+            "description": "me, none, or an account ID."
+          },
+          "parents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{1,49}-[1-9][0-9]*$"
+            },
+            "description": "Epics or other parents, by key."
+          },
+          "request_types": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Numbers of Jira Service Management forms."
+          },
+          "fields": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 20,
+            "additionalProperties": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 50,
+              "items": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "description": "Any other field, custom ones too, by name or as customfield_10050, each with the values that count."
+          },
+          "jql": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Anything else, as JQL without ORDER BY. It is added to the other settings with AND."
+          },
+          "show_summary": {
+            "type": "boolean",
+            "default": true,
+            "description": "Show the ticket's summary in the opening message."
+          },
+          "instructions": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000,
+            "description": "What the agent should do."
+          },
+          "icon": {
+            "type": "string",
+            "description": "One emoji or one :shortcode:."
+          },
+          "report_to": {
+            "$ref": "#/definitions/channel",
+            "description": "Another channel for this rule."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "event": {
+                  "const": "ticket_entered_status"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "statuses"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "event": {
+                  "const": "ticket_matched"
+                }
+              }
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "required": [
+                    "statuses"
+                  ]
+                },
+                {
+                  "required": [
+                    "types"
+                  ]
+                },
+                {
+                  "required": [
+                    "labels"
+                  ]
+                },
+                {
+                  "required": [
+                    "components"
+                  ]
+                },
+                {
+                  "required": [
+                    "assignees"
+                  ]
+                },
+                {
+                  "required": [
+                    "parents"
+                  ]
+                },
+                {
+                  "required": [
+                    "request_types"
+                  ]
+                },
+                {
+                  "required": [
+                    "fields"
+                  ]
+                },
+                {
+                  "required": [
+                    "jql"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
