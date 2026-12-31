@@ -15,7 +15,9 @@ rules:
     instructions: |
       Check first that the ticket has acceptance criteria, an environment and test data.
       If something is missing, say in a comment what it is, and stop.
-      Otherwise test every acceptance criterion and post the result as a comment.
+      Otherwise comment "👀 Testing this now" on the ticket, so that people see it is being worked on.
+      If an earlier try left such a comment, go on with that one.
+      Test every acceptance criterion, then edit that comment into the result.
       Never move the ticket.
 
   - name: help-desk-intake
