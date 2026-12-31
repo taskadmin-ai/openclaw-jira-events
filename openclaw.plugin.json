@@ -74,8 +74,8 @@
       "maxRunsPerRulePerDay": {
         "type": "integer",
         "minimum": 1,
-        "default": 25,
-        "description": "Runs per rule and UTC day. Work over the limit waits for the next day."
+        "default": 200,
+        "description": "Runs per rule and UTC day. High on purpose: it is there to stop a runaway, not normal work. Work over it waits for the next day."
       },
       "maxRoundsPerTicket": {
         "type": "integer",
@@ -91,8 +91,9 @@
       },
       "pollSeconds": {
         "type": "integer",
-        "minimum": 15,
-        "default": 60
+        "minimum": 5,
+        "default": 10,
+        "description": "How often to look. Each look is two questions for each rule."
       },
       "jobTimeoutSeconds": {
         "type": "integer",

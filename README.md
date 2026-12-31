@@ -118,7 +118,7 @@ By default the file is used only when its content is exactly what the last commi
 
 **`ticket_entered_status`** Tickets that are in the status when the rule goes live are left alone. A ticket that leaves and comes back is a new round in the same thread, also when that happens between two polls. Moving between two statuses of the same rule is no new entry. A ticket that qualifies later, while it is in the status, starts at that moment.
 
-**`ticket_matched`** Tickets that match when the rule goes live are left alone. A ticket that stops matching for three minutes and then matches again is a new round.
+**`ticket_matched`** Tickets that match when the rule goes live are left alone. A ticket that stops matching and then matches again is a new round.
 
 Just before a run starts, the plugin asks Jira once more whether the ticket still matches, past the search index. A ticket that someone else has taken care of in the meantime is skipped.
 
@@ -131,10 +131,10 @@ A ticket can stay in a status, or keep matching a filter, for as long as it like
 | To get another run | How long to wait |
 |---|---|
 | Move the ticket out of the status and back (`ticket_entered_status`) | Not at all. Jira's history shows the move, even between two polls |
-| Take a label off and put it back, or change whatever else the filter looks at | Three minutes in between. There is no history to go by, so the plugin has to see that the ticket is gone |
+| Take a label off and put it back, or change whatever else the filter looks at | Half a minute in between. There is no history to go by, so the plugin has to look while the ticket is out |
 | Ask in the ticket's thread | Not at all. This reaches the session that did the work, and it does not count as a round |
 
-A new run starts within about a minute, in the same thread. When the last run is still going, the new one waits for it to end. The times are for the default `pollSeconds`.
+A new run starts within seconds, in the same thread. When the last run is still going, the new one waits for it to end. The times are for the default `pollSeconds`.
 
 A `ticket_created` rule runs once for each ticket and never again.
 
@@ -169,14 +169,18 @@ jql: created <= -14d  # fine: starts once, when the ticket is two weeks old
 |---|---|---|
 | Runs per ticket and rule | 5 | `maxRoundsPerTicket` |
 | Tries when a run fails | 3 | `maxAttempts` |
-| Runs per rule and UTC day | 25 | `maxRunsPerRulePerDay` |
+| Runs per rule and UTC day | 200 | `maxRunsPerRulePerDay` |
 | Runs at once | 1 | `maxInFlight` |
 
-Work over the daily limit stays in line. When several rules have work, the one with the fewest runs that day goes first.
+The daily limit is high on purpose. It is there to stop a runaway, such as a filter that matches far more than you meant, and not normal work. Set it lower for a rule set that should stay small. Work over it stays in line for the next day. When several rules have work, the one with the fewest runs that day goes first.
 
 **When the plugin stops or skips work, it says so.** The message comes from the plugin's own code, not from a model, so it appears even when the agent is the problem. Each is posted once. If a message cannot be delivered, the plugin keeps trying and reports a failed service in `openclaw health`.
 
-Jira allows a paid site 100 searches a second. A rule asks two questions a minute.
+### How fast it is
+
+The plugin looks every ten seconds, so work starts about 5 to 20 seconds after the ticket has moved. Jira needs a moment of its own before a change shows up in its search.
+
+Jira allows a paid site [100 calls a second](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/) for each kind of call, and a free one 25. Everything that uses the site shares that. Each look is one search and one check of the filter for each rule, so 50 rules, over all agents together, use about 5 percent on a paid site and 20 percent on a free one. The hourly quota that Jira has for apps does not count for API tokens. When Jira asks for a pause, nothing is sent until it is over. Set `pollSeconds` higher if you want to use less.
 
 ## Safety
 
@@ -236,7 +240,7 @@ The Gateway log shows `jira-events: loaded 3 rules, refused 0`.
 | `requireCommittedRules` | `true` | Use the rules file only when it is committed. |
 | `agentId` | `main` | The agent that does the work. |
 | `model` | the agent's own | An alias or `provider/model`. Also needs `subagent: { allowModelOverride: true }` beside `config`. |
-| `pollSeconds` | 60 | How often to look. |
+| `pollSeconds` | 10 | How often to look, at least 5. |
 | `jobTimeoutSeconds` | 3600 | When a run that no longer answers counts as failed. One that still works gets three times as long. |
 
 The limits above are host settings too. A setting that is given but cannot be used is never replaced by its default without a word. The plugin then does not start, and `openclaw health` says which setting it is.

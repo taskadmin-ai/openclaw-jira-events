@@ -98,7 +98,7 @@ test("taking the label off and putting it back asks for another round", async ()
   assert.match(h.started[0].message, /started to match this rule's filter/);
   await finish(h);
   h.jira.label(t, []);
-  for (let i = 0; i < 3; i += 1) await h.tick();
+  await h.tick();
   h.jira.label(t, ["agent"]);
   await h.tick();
   assert.equal(h.started.length, 2);
@@ -120,10 +120,10 @@ test("a ticket that stays in the status for weeks, with comments and restarts, r
   assert.equal(h.started.length, 1);
 });
 
-test("three minutes without the label are enough for another round, two are not", async () => {
+test("fifteen seconds without the label are enough for another round", async () => {
   const S = 1000;
-  for (const [away, runs] of [[120 * S, 1], [180 * S, 2]]) {
-    for (let offset = 0; offset < 60 * S; offset += 5 * S) { // at any moment between two polls
+  for (const away of [15 * S, 60 * S]) {
+    for (let offset = 0; offset < 10 * S; offset += 5 * S) { // at any moment between two polls
       const h = host(file(LABELLED));
       const pass = async (ms) => { for (let d = 0; d < ms; d += 5 * S) await h.tick(5 * S); };
       await h.tick(0);
@@ -134,8 +134,8 @@ test("three minutes without the label are enough for another round, two are not"
       h.jira.label(t, []);
       await pass(away);
       h.jira.label(t, ["agent"]);
-      await pass(70 * S);
-      assert.equal(h.started.length, runs, `${away / S} s away, ${offset / S} s after a poll`);
+      await pass(15 * S);
+      assert.equal(h.started.length, 2, `${away / S} s away, ${offset / S} s after a poll`);
     }
   }
 });
@@ -147,7 +147,7 @@ test("a ticket that drops out of the search for a moment is no new work", async 
   await h.tick();
   await finish(h);
   h.jira.lag.add(t.id);
-  await h.tick();
+  for (let i = 0; i < 10; i += 1) await h.tick();
   h.jira.lag.clear();
   await h.tick();
   await h.tick();
@@ -419,7 +419,23 @@ test("Jira is asked for English, because its words end up in the channel", async
   assert.ok(h.jira.calls.length > 0 && h.jira.calls.every((c) => c.headers["Accept-Language"] === "en"));
 });
 
-test("a quiet rule costs two calls a minute", async () => {
+test("many tickets that leave at once are looked up in parts, also when some were deleted", async () => {
+  const h = host(file(LABELLED), { maxRunsPerRulePerDay: 500, maxInFlight: 500 });
+  await h.tick();
+  const all = Array.from({ length: 120 }, () => h.jira.create("ACME", { labels: ["agent"] }));
+  await h.tick();
+  for (const id of Object.keys(h.runs)) h.runs[id] = "ok";
+  await h.tick();
+  assert.equal(h.started.length, 120);
+  h.jira.lag.add(all[0].id); // still there, only missing from the index
+  h.jira.tickets = h.jira.tickets.filter((t) => t !== all[1] && t !== all[70]);
+  for (const t of all.slice(2)) h.jira.label(t, []);
+  await h.tick();
+  assert.deepEqual(Object.keys(Object.values(h.engine.state.watches)[0].data.known), [all[0].id]);
+  assert.equal(h.failures.at(-1), "ok");
+});
+
+test("a quiet rule costs two calls for each poll", async () => {
   const h = host(file(QA));
   h.jira.move(h.jira.create("ACME"), "101");
   await h.tick();

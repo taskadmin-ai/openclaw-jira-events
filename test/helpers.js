@@ -73,13 +73,13 @@ export function fakeJira(clock) {
     const projects = listed(jql, "project");
     const statuses = listed(jql, "status");
     const labels = listed(jql, "labels");
-    const id = /AND id = (\d+)/.exec(jql)?.[1];
+    const ids = /AND id in \(([\d, ]+)\)/.exec(jql)?.[1].split(", ");
     const minutes = /created >= "-(\d+)m"/.exec(jql)?.[1];
     return jira.tickets.filter((t) => (projects.includes(t.key.split("-")[0]) || /\bOR\b/.test(jql)) &&
       (!statuses || statuses.includes(t.status) || statuses.includes(NAMES[t.status])) &&
       (!labels || t.labels.some((l) => labels.includes(l))) &&
-      (!id || t.id === id) && (!minutes || t.created >= clock() - Number(minutes) * 60_000) &&
-      (sure === t.id || !jira.lag.has(t.id)));
+      (!ids || ids.includes(t.id)) && (!minutes || t.created >= clock() - Number(minutes) * 60_000) &&
+      (sure.includes(t.id) || !jira.lag.has(t.id)));
   };
   jira.fetch = async (url, init) => {
     const { pathname, searchParams, origin } = new URL(url);
@@ -91,8 +91,9 @@ export function fakeJira(clock) {
     let m;
     if (path === "/rest/api/3/search/jql") {
       const jql = searchParams.get("jql");
-      const sure = searchParams.get("reconcileIssues");
-      if (sure && !jira.tickets.some((t) => t.id === sure)) return reply({}, 404);
+      const sure = searchParams.getAll("reconcileIssues");
+      if (sure.length > 50) return reply({}, 400);
+      if (sure.some((id) => !jira.tickets.some((t) => t.id === id))) return reply({}, 404);
       const found = find(jql, sure);
       if (/ORDER BY created ASC/.test(jql)) found.sort((a, b) => a.created - b.created);
       const from = Number(searchParams.get("nextPageToken") ?? 0);

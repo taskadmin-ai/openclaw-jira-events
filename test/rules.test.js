@@ -93,6 +93,8 @@ test("the schema and the manifest know the same settings as the code", async () 
   const asked = new Set();
   resolveSettings(new Proxy({}, { get: (_, key) => { asked.add(String(key)); return undefined; } }), {});
   assert.deepEqual(new Set(Object.keys(manifest.configSchema.properties)), asked);
+  const used = { ...resolveSettings({}, {}), maxRoundsPerTicket: resolveSettings({}, {}).maxRounds };
+  for (const [key, { default: value }] of Object.entries(manifest.configSchema.properties)) if (value !== undefined) assert.equal(used[key], value, key);
 });
 
 test("settings: what is missing or wrong is named, and the environment never stands in for it", () => {

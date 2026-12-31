@@ -31,7 +31,7 @@ Everything that is not about Jira is in [openclaw-events-core](https://github.co
 
 - Jira's search answers 200 with an empty list for a project, status, type or component that does not exist, and for a token without access. Only `/rest/api/3/jql/parse?validation=strict` names the mistake.
 - That check accepts a status that exists anywhere on the site. Whether a project uses it is in `/rest/api/3/project/<key>/statuses`.
-- The search index lags behind the database. `reconcileIssues` with a ticket's ID gives the current answer for that ticket. For a deleted ticket it gives a 404.
+- The search index lags behind the database. `reconcileIssues` with ticket IDs, 50 at most, gives the current answer for those tickets. It can give a 404 when one of them was deleted.
 - Statuses have the same name in many workflows. The ID can be the same in several projects, or different.
 - `/rest/api/3/changelog/bulkfetch` gives `created` in milliseconds, the search gives text. Do not rely on the order of the changes.
 - A history entry has a key called `toString`. Every object has a function by that name, so check with `Object.hasOwn`.

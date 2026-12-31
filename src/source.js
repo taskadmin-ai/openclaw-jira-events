@@ -17,8 +17,8 @@ const MAX_PAGES = 10;
 const MAX_NEW_PAGES = 100;
 /** A form can be filled in, and a new ticket can be labelled by an automation, a moment after it was created. */
 const SETTLE_MS = 10 * MINUTE;
-/** The search index can lag. A ticket has to be missing for this long before it counts as gone. */
-const GONE_MS = 90_000;
+/** So many tickets can be looked up past the search index in one call. */
+const SURE_AT_ONCE = 50;
 const FORM_FIELD = "com.atlassian.servicedesk:vp-origin";
 
 /**
@@ -26,7 +26,7 @@ const FORM_FIELD = "com.atlassian.servicedesk:vp-origin";
  * @typedef {import("./rules.js").JiraFields} JiraFields
  * @typedef {import("openclaw-events-core").WatchProblem} WatchProblem
  * @typedef {{ id: string, key: string, created: number, updated: string, title?: string }} Ticket
- * @typedef {{ entry: string, revision: string, at: number, old?: boolean, goneAt?: number }} Known
+ * @typedef {{ entry: string, revision: string, at: number, old?: boolean }} Known
  *   a ticket that matches. `entry` names the change that brought it into the status. `old` marks
  *   one that matched already when the rule went live
  */
@@ -65,8 +65,8 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
 
   /**
    * The tickets that match a query. `complete` is false when there are more than were read.
-   * @param {Rule} rule @param {string} jql @param {{ now: number, sure?: string, pages?: number }} options `sure` is a
-   *   ticket ID that Jira has to look up in the database instead of its search index
+   * @param {Rule} rule @param {string} jql @param {{ now: number, sure?: string[], pages?: number }} options `sure` holds
+   *   ticket IDs that Jira has to look up in the database instead of its search index
    */
   async function search(rule, jql, { now, sure, pages = MAX_PAGES }) {
     const form = rule.requestTypes.length ? await formFieldId(now) : undefined;
@@ -75,7 +75,8 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
     /** @type {string | undefined} */ let next;
     let last = 0;
     for (let page = 0; page < pages; page += 1) {
-      const query = new URLSearchParams({ jql, fields, maxResults: String(PAGE), ...(sure ? { reconcileIssues: sure } : {}), ...(next ? { nextPageToken: next } : {}) });
+      const query = new URLSearchParams({ jql, fields, maxResults: String(PAGE), ...(next ? { nextPageToken: next } : {}) });
+      for (const id of sure ?? []) query.append("reconcileIssues", id);
       const body = await jira.get(`/rest/api/3/search/jql?${query}`);
       if (!Array.isArray(body?.issues)) throw unreadable("no list of tickets");
       for (const issue of body.issues) {
@@ -92,6 +93,25 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
       if (!next || body.isLast === true) return { tickets, complete: true, last };
     }
     return { tickets, complete: false, last };
+  }
+
+  /**
+   * Which of these tickets match right now, past the search index.
+   * @param {Rule} rule @param {string[]} ids @param {number} now @returns {Promise<Ticket[]>}
+   */
+  async function lookUp(rule, ids, now) {
+    /** @type {Ticket[]} */ const found = [];
+    for (let i = 0; i < ids.length; i += SURE_AT_ONCE) {
+      const some = ids.slice(i, i + SURE_AT_ONCE);
+      try {
+        found.push(...(await search(rule, `${filterJql(rule)} AND id in (${some.join(", ")})`, { now, sure: some })).tickets);
+      } catch (err) {
+        if (!(err instanceof SourceError && err.status === 404)) throw err;
+        // One of them was deleted, and Jira does not say which.
+        if (some.length > 1) for (const id of some) found.push(...await lookUp(rule, [id], now));
+      }
+    }
+    return found;
   }
 
   /** What Jira itself has to say about the filter. It names whatever does not exist. @param {Rule} rule @returns {Promise<WatchProblem[]>} */
@@ -225,7 +245,9 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
     data.start = start;
     // Jira only searches by the minute, and the search starts up to two minutes early. When the
     // list was cut off, the next one has to start after its end, or it would be the same again.
-    data.cursor = Math.max(cursor, Math.min(now - SETTLE_MS, complete ? Infinity : last + 2 * MINUTE, ...waiting));
+    // In whole minutes, so the state file is not written again on every poll.
+    const upTo = Math.min(now - SETTLE_MS, complete ? Infinity : last + 2 * MINUTE, ...waiting);
+    data.cursor = Math.max(cursor, Math.floor(upTo / MINUTE) * MINUTE);
     return { candidates, problems: complete ? [] : [{
       id: "flood", title: "Too many new tickets", reason: `More than ${count(MAX_NEW_PAGES * PAGE, "ticket")} came in at once. I look at that many at a time, so I may miss some.`,
       next: "Check the newest tickets by hand.",
@@ -248,15 +270,13 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
     for (const t of tickets) {
       const { entry, at } = byStatus?.get(t.id) ?? { entry: "match", at: now };
       if (known[t.id]?.entry !== entry) known[t.id] = { entry, revision: `${entry}@${now}`, at, ...(first ? { old: true } : {}) };
-      else delete known[t.id]?.goneAt;
     }
     if (complete) {
-      const current = new Set(tickets.map((t) => t.id));
-      for (const [id, k] of Object.entries(known)) {
-        if (current.has(id)) continue;
-        k.goneAt ??= now;
-        if (now - k.goneAt >= GONE_MS) delete known[id];
-      }
+      // The search index can lag, so a ticket that is missing from the list is asked for by itself.
+      const listed = new Set(tickets.map((t) => t.id));
+      const missing = Object.keys(known).filter((id) => !listed.has(id));
+      const still = new Set((await lookUp(rule, missing, now)).map((t) => t.id));
+      for (const id of missing) if (!still.has(id)) delete known[id];
     }
     const candidates = tickets.flatMap((t) => {
       const k = known[t.id];
@@ -284,14 +304,8 @@ export function createJiraSource({ jira, siteUrl, now: clock = Date.now }) {
     async confirm(found) {
       const id = String(found.data?.id);
       if (!/^[0-9]{1,19}$/.test(id)) return undefined;
-      try {
-        const { tickets } = await search(found.rule, `${filterJql(found.rule)} AND id = ${id}`, { now: clock(), sure: id });
-        const [ticket] = tickets;
-        return ticket ? candidate(found.rule, ticket, found.revision, found.at) : undefined;
-      } catch (err) {
-        if (err instanceof SourceError && err.status === 404) return undefined; // the ticket was deleted
-        throw err;
-      }
+      const [ticket] = await lookUp(found.rule, [id], clock());
+      return ticket ? candidate(found.rule, ticket, found.revision, found.at) : undefined;
     },
 
     openingMessage: (c) => `${tag(c.rule.icon, c.rule.name)} ${link(label(c.label), c.url)}${c.title ? `: ${plain(c.title)}` : ""}`,

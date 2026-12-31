@@ -11,7 +11,7 @@ export const PROJECT = /^[A-Z][A-Z0-9_]{1,49}$/;
 export function resolveSettings(raw = {}, env = {}) {
   const read = settingsReader(raw, env);
   const { problems } = read;
-  const common = commonSettings(read, raw);
+  const common = commonSettings(read, raw, { pollSeconds: 10, minPollSeconds: 5 });
   /** @param {string} name @param {string | undefined} value @param {RegExp} pattern @param {string} what */
   const matching = (name, value, pattern, what) => {
     if (value === undefined || pattern.test(value)) return value;
