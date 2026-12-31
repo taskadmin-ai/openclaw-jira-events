@@ -80,10 +80,13 @@ And these are optional:
 Some filters that need `jql`:
 
 ```yaml
-jql: labels = agent AND labels = mobile          # both labels
-jql: labels is EMPTY OR labels != no-agent       # everything without a label
-jql: priority in (High, Highest) AND sprint in openSprints()
+jql: labels = agent AND labels = mobile                       # both labels
+jql: labels is EMPTY OR labels != no-agent                    # everything except this label
+jql: priority in (High, Highest) AND sprint in openSprints()  # urgent, in the current sprint
+jql: due <= 2d AND statusCategory != Done                     # due soon and still open
 ```
+
+See [Writing a good filter](#writing-a-good-filter) for what to avoid.
 
 **Finding the numbers.** The ID of a status is in the address of its page under *Settings, Work items, Statuses*, and in the answer to `/rest/api/3/project/<KEY>/statuses`. The number of a form is in the address of its page in the customer portal: `/portal/1/group/2/create/25` is form `25`.
 
@@ -115,9 +118,50 @@ By default the file is used only when its content is exactly what the last commi
 
 **`ticket_entered_status`** Tickets that are in the status when the rule goes live are left alone. A ticket that leaves and comes back is a new round in the same thread, also when that happens between two polls. Moving between two statuses of the same rule is no new entry. A ticket that qualifies later, while it is in the status, starts at that moment.
 
-**`ticket_matched`** Tickets that match when the rule goes live are left alone. A ticket that stops matching for more than a minute or two and then matches again is a new round. So taking a label off and putting it back asks for another run.
+**`ticket_matched`** Tickets that match when the rule goes live are left alone. A ticket that stops matching for three minutes and then matches again is a new round.
 
 Just before a run starts, the plugin asks Jira once more whether the ticket still matches, past the search index. A ticket that someone else has taken care of in the meantime is skipped.
+
+## One ticket, one run
+
+A ticket can stay in a status, or keep matching a filter, for as long as it likes. The rule starts once. The agent does not have to move the ticket or take off a label, and comments, edits and restarts of the Gateway change nothing.
+
+### Running again
+
+| To get another run | How long to wait |
+|---|---|
+| Move the ticket out of the status and back (`ticket_entered_status`) | Not at all. Jira's history shows the move, even between two polls |
+| Take a label off and put it back, or change whatever else the filter looks at | Three minutes in between. There is no history to go by, so the plugin has to see that the ticket is gone |
+| Ask in the ticket's thread | Not at all. This reaches the session that did the work, and it does not count as a round |
+
+A new run starts within about a minute, in the same thread. When the last run is still going, the new one waits for it to end. The times are for the default `pollSeconds`.
+
+A `ticket_created` rule runs once for each ticket and never again.
+
+A run that crashes is tried again by itself. A run that ends normally counts as done, also when the result is poor: the plugin does not judge it.
+
+Two rules that match the same ticket each start a run. They do not know about each other.
+
+### Writing a good filter
+
+**Be careful with time.** A ticket can drift in and out of a filter like this one without anyone touching the status, and every return is a new round:
+
+```yaml
+jql: updated >= -1d   # avoid: every comment brings the ticket back, also the agent's own
+```
+
+A condition that becomes true once and stays true is fine:
+
+```yaml
+jql: due <= 2d        # fine: starts once, two days before the date
+jql: created <= -14d  # fine: starts once, when the ticket is two weeks old
+```
+
+**Mind what the agent changes.** When its work makes the ticket leave the filter and something brings it back, that is a new round. `maxRoundsPerTicket` ends such a loop.
+
+**Do not search in text.** With `comment ~ "rerun"` or `summary ~ "urgent"`, everyone who can write in the ticket can start the agent. Use something that only your team can set, such as a status or a label.
+
+**Try it in Jira first.** Paste the JQL into Jira's own search. What it lists is what the rule sees, as long as the agent's account has the same access as yours.
 
 ## Limits, and how you hear about them
 

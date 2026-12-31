@@ -105,6 +105,41 @@ test("taking the label off and putting it back asks for another round", async ()
   assert.equal(h.sent[1].text, "Matches again (round 2).");
 });
 
+test("a ticket that stays in the status for weeks, with comments and restarts, runs once", async () => {
+  const h = host(file(QA));
+  await h.tick();
+  const t = h.jira.create("ACME");
+  h.jira.move(t, "101");
+  await h.tick();
+  await finish(h);
+  for (let day = 0; day < 60; day += 1) {
+    t.updated = h.clock; // someone comments
+    if (day % 7 === 0) h.boot();
+    await h.tick(24 * 3_600_000);
+  }
+  assert.equal(h.started.length, 1);
+});
+
+test("three minutes without the label are enough for another round, two are not", async () => {
+  const S = 1000;
+  for (const [away, runs] of [[120 * S, 1], [180 * S, 2]]) {
+    for (let offset = 0; offset < 60 * S; offset += 5 * S) { // at any moment between two polls
+      const h = host(file(LABELLED));
+      const pass = async (ms) => { for (let d = 0; d < ms; d += 5 * S) await h.tick(5 * S); };
+      await h.tick(0);
+      const t = h.jira.create("ACME", { labels: ["agent"] });
+      await pass(65 * S);
+      h.end();
+      await pass(60 * S + offset);
+      h.jira.label(t, []);
+      await pass(away);
+      h.jira.label(t, ["agent"]);
+      await pass(70 * S);
+      assert.equal(h.started.length, runs, `${away / S} s away, ${offset / S} s after a poll`);
+    }
+  }
+});
+
 test("a ticket that drops out of the search for a moment is no new work", async () => {
   const h = host(file(LABELLED));
   await h.tick();

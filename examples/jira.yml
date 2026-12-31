@@ -3,6 +3,7 @@ version: 1
 report_to: slack:channel:C0123456789 # #agent-events
 
 rules:
+  # Runs once each time a ticket enters the status. To test again, move the ticket out and back.
   - name: qa-ready
     event: ticket_entered_status
     projects: [ACME]
@@ -25,6 +26,7 @@ rules:
       Sort the ticket: what is asked, how urgent it is, and which team it belongs to.
       Post that in the thread. Do not change the ticket and do not answer the customer.
 
+  # Runs when all of this becomes true for a ticket, for example when it is assigned to the agent.
   - name: assigned-to-me
     icon: "🙋" # optional, each event has a default
     event: ticket_matched
