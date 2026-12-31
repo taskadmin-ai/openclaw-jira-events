@@ -1,6 +1,6 @@
 {
   "name": "openclaw-jira-events",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Starts OpenClaw agent runs from Jira events: new tickets, tickets that enter a status, and tickets that start matching a filter.",
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,7 @@
     "check-example": "node bin/check-rules.js examples/jira.yml"
   },
   "dependencies": {
-    "openclaw-events-core": "https://github.com/taskadmin-ai/openclaw-events-core/releases/download/v0.1.1/openclaw-events-core-0.1.1.tgz"
+    "openclaw-events-core": "https://github.com/taskadmin-ai/openclaw-events-core/releases/download/v0.2.0/openclaw-events-core-0.2.0.tgz"
   },
   "peerDependencies": { "openclaw": ">=2026.12.18" },
   "peerDependenciesMeta": { "openclaw": { "optional": true } },

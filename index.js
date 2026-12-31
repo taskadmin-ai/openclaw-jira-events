@@ -20,7 +20,7 @@ export default definePluginEntry({
       sdk: { sendDurableMessageBatch, runPluginCommandWithTimeout },
       resolve: resolveSettings,
       parse: (source, settings) => parseRules(source, settings.allowedProjects),
-      createSource: ({ settings, signal }) => createJiraSource({
+      createAdapter: ({ settings, signal }) => createJiraSource({
         jira: createJira({ ...settings, signal }), siteUrl: settings.siteUrl,
       }),
     }));
