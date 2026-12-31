@@ -81,18 +81,33 @@ fields:
 
 This works for fields with something to choose from or a number: dropdowns, checkboxes, people, dates, `Priority`, `Sprint`. It does not work for free text. A field or option that does not exist is announced in the channel, with the name Jira could not find. The exception is people: write an account ID, because Jira does not report a wrong one.
 
-**People.** `assignees` is a setting of its own. For the reporter, or a field such as `Developer`, use `fields` with account IDs. An account ID is at the end of the address of the person's profile in Jira.
+**People.** Three ways to pick tickets by who is on them:
 
 ```yaml
+# assigned to the agent. `me` is its own account, `none` is nobody
+assignees: [me]
+```
+
+```yaml
+# assigned to one of two people
+assignees: ["712020:0a1b2c3d-0000-4000-8000-000000000001", "712020:0a1b2c3d-0000-4000-8000-000000000002"]
+```
+
+```yaml
+# another field that holds a person, such as Reporter or a custom field called Developer
 fields:
-  Developer: ["712020:0a1b2c3d-0000-4000-8000-000000000000"]
+  Developer: ["712020:0a1b2c3d-0000-4000-8000-000000000001"]
 ```
 
 Settings are combined, so `assignees` next to `Developer` means both. For any of them, and for the agent's own account in such a field, use `jql`:
 
 ```yaml
-jql: assignee = currentUser() OR reporter = currentUser() OR Developer = currentUser()
+jql: assignee = currentUser() OR Developer = currentUser()
 ```
+
+- **Finding an account ID:** open the person's profile in Jira. The ID is the last part of the address, after `/people/`.
+- **Check it on one ticket.** Jira does not say when an account ID is wrong. The rule then never matches.
+- **Be careful with Reporter and the agent's own account.** An agent that files tickets would start itself.
 
 And these are optional:
 
@@ -193,6 +208,8 @@ jql: created <= -14d  # fine: starts once, when the ticket is two weeks old
 **Mind what the agent changes.** When its work makes the ticket leave the filter and something brings it back, that is a new round. `maxRoundsPerTicket` ends such a loop.
 
 **Do not search in text.** With `comment ~ "rerun"` or `summary ~ "urgent"`, everyone who can write in the ticket can start the agent. Use something that only your team can set, such as a status or a label.
+
+**`jql` cannot widen a rule.** It is added to the other settings, so it can only leave tickets out. A rule stays within its own projects and the host's `allowedProjects`, whatever its JQL says. When one of the other settings can do the job, prefer it: it is easier to review.
 
 **Try it in Jira first.** Paste the JQL into Jira's own search. What it lists is what the rule sees, as long as the agent's account has the same access as yours.
 
