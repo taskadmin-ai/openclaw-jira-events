@@ -81,6 +81,19 @@ fields:
 
 This works for fields with something to choose from or a number: dropdowns, checkboxes, people, dates, `Priority`, `Sprint`. It does not work for free text. A field or option that does not exist is announced in the channel, with the name Jira could not find. The exception is people: write an account ID, because Jira does not report a wrong one.
 
+**People.** `assignees` is a setting of its own. For the reporter, or a field such as `Developer`, use `fields` with account IDs. An account ID is at the end of the address of the person's profile in Jira.
+
+```yaml
+fields:
+  Developer: ["712020:0a1b2c3d-0000-4000-8000-000000000000"]
+```
+
+Settings are combined, so `assignees` next to `Developer` means both. For any of them, and for the agent's own account in such a field, use `jql`:
+
+```yaml
+jql: assignee = currentUser() OR reporter = currentUser() OR Developer = currentUser()
+```
+
 And these are optional:
 
 | Setting | Meaning |
@@ -96,7 +109,6 @@ jql: labels = agent AND labels = mobile                       # both labels
 jql: labels is EMPTY OR labels != no-agent                    # everything except this label
 jql: priority in (High, Highest) AND sprint in openSprints()  # urgent, in the current sprint
 jql: Team is EMPTY                                            # a field that nobody has filled in
-jql: Developer = currentUser()                                # the agent, in a field for people
 jql: due <= 2d AND statusCategory != Done                     # due soon and still open
 ```
 
