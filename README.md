@@ -245,7 +245,7 @@ More in [SECURITY.md](SECURITY.md).
 
 Needs OpenClaw 2026.12.18 or later, Jira Cloud, and a Slack or Discord channel the agent can post in.
 
-    openclaw plugins install git:github.com/taskadmin-ai/openclaw-jira-events@v0.1.0 --no-enable --accept-capabilities
+    openclaw plugins install git:github.com/taskadmin-ai/openclaw-jira-events@v0.1.1 --no-enable --accept-capabilities
 
 Always name a version. The plugin runs next to your agent's credentials, so an update should be a decision and not a surprise.
 
